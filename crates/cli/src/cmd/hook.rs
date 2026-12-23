@@ -1021,7 +1021,46 @@ fn stop(repo: &Repo, decisions: &[Record], session: &mut Session) -> Result<Opti
     Ok(Some(json!({ "decision": "block", "reason": reason })))
 }
 
-/// The file after an Edit, MultiEdit or Write, or `None` if the edit wouldn't apply.
+/// The notebook after a NotebookEdit. A cell or notebook that can't be found gives a notebook with
+/// only the new cell, so its code is still checked.
+fn apply_notebook_edit(input: &Value, current: Option<&str>) -> Option<String> {
+    let mode = input["edit_mode"].as_str().unwrap_or("replace");
+    let mut notebook: Value = current
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_else(|| json!({}));
+    let id = input["cell_id"].as_str();
+    let at = notebook["cells"].as_array().and_then(|cells| {
+        let id = id?;
+        // Cells of older notebooks have no id; Claude Code calls them `cell-<index>`.
+        let index = || id.strip_prefix("cell-")?.parse().ok();
+        cells
+            .iter()
+            .position(|c| c["id"] == id)
+            .or_else(index)
+            .filter(|i| *i < cells.len())
+    });
+    if mode == "delete" {
+        notebook["cells"].as_array_mut()?.remove(at?);
+        return Some(notebook.to_string());
+    }
+    let source = input["new_source"].as_str()?;
+    let kind = input["cell_type"].as_str();
+    let new = json!({"cell_type": kind.unwrap_or("code"), "source": source});
+    match (notebook["cells"].as_array_mut(), at) {
+        (Some(cells), Some(i)) if mode == "insert" => cells.insert(i + 1, new),
+        (Some(cells), None) if mode == "insert" && id.is_none() => cells.insert(0, new),
+        (Some(cells), Some(i)) => {
+            cells[i]["source"] = json!(source);
+            if let Some(kind) = kind {
+                cells[i]["cell_type"] = json!(kind);
+            }
+        }
+        _ => notebook["cells"] = json!([new]),
+    }
+    Some(notebook.to_string())
+}
+
+/// The file after an Edit, MultiEdit, Write or NotebookEdit, or `None` if the edit wouldn't apply.
 fn apply_edit(tool: &str, input: &Value, current: Option<&str>) -> Option<String> {
     let replace = |text: &str, e: &Value| -> Option<String> {
         let old = e["old_string"].as_str()?;
@@ -1045,6 +1084,7 @@ fn apply_edit(tool: &str, input: &Value, current: Option<&str>) -> Option<String
             .as_array()?
             .iter()
             .try_fold(current.unwrap_or("").to_owned(), |t, e| replace(&t, e)),
+        "NotebookEdit" => apply_notebook_edit(input, current),
         _ => None,
     }
 }
@@ -1105,6 +1145,35 @@ mod tests {
             apply_edit("Write", &json!({"content": "x"}), None).unwrap(),
             "x"
         );
+    }
+
+    #[test]
+    fn simulates_notebook_edits() {
+        let cur = r#"{"cells":[{"id":"a","cell_type":"code","source":["x\n","y"]},{"cell_type":"markdown","source":"m"}]}"#;
+        let sources = |input: Value, cur: Option<&str>| -> Vec<Value> {
+            let after = apply_edit("NotebookEdit", &input, cur).unwrap();
+            let v: Value = serde_json::from_str(&after).unwrap();
+            let cells = v["cells"].as_array().unwrap();
+            cells.iter().map(|c| c["source"].clone()).collect()
+        };
+        let old = json!(["x\n", "y"]);
+        let replace = json!({"cell_id": "a", "new_source": "z"});
+        assert_eq!(sources(replace, Some(cur)), [json!("z"), json!("m")]);
+        let insert = json!({"cell_id": "cell-1", "new_source": "z", "edit_mode": "insert"});
+        assert_eq!(
+            sources(insert, Some(cur)),
+            [old.clone(), json!("m"), json!("z")]
+        );
+        let first = json!({"new_source": "z", "edit_mode": "insert"});
+        assert_eq!(
+            sources(first, Some(cur)),
+            [json!("z"), old.clone(), json!("m")]
+        );
+        let delete = json!({"cell_id": "cell-1", "new_source": "", "edit_mode": "delete"});
+        assert_eq!(sources(delete, Some(cur)), [old]);
+        let unknown = json!({"cell_id": "nope", "new_source": "z"});
+        assert_eq!(sources(unknown.clone(), Some(cur)), [json!("z")]);
+        assert_eq!(sources(unknown, None), [json!("z")]);
     }
 
     #[test]

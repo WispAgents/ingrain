@@ -28,6 +28,8 @@ All notable changes to this project are documented here. The format follows
 
 - `forbid_imports` also works in Java, Kotlin, C#, Ruby, PHP, Swift, Scala, C and C++, and with
   `forbid_patterns` in the `<script>` of Vue and Svelte components.
+- Jupyter notebooks: decision checks and learned rules run on the code cells, and an edit that
+  breaks a decision is denied before it lands. Learned rules also run on Vue and Svelte scripts.
 - `forbid_deps` also reads `requirements*.in`, `Pipfile`, `Gemfile` and `composer.json`.
 
 ## [0.4.0] - 2026-11-17

@@ -1799,3 +1799,34 @@ fn parallel_hooks_keep_each_others_state() {
         assert_eq!(snapshots_after("post-tool-use"), 0);
     }
 }
+
+#[test]
+fn notebook_edits_are_checked_before_they_land() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook"]);
+    ok(dir, &["add", "No requests", "--forbid-import", "requests"]);
+    let path = dir.join("n.ipynb");
+    let notebook = |source: &str| {
+        let cells = json!([{"id": "a", "cell_type": "code", "source": source}]);
+        serde_json::to_string_pretty(&json!({"cells": cells})).unwrap()
+    };
+    std::fs::write(&path, notebook("import os")).unwrap();
+    let edit = |source: &str| {
+        let payload = json!({"session_id": "n", "cwd": dir, "tool_name": "NotebookEdit",
+            "tool_input": {"notebook_path": path, "cell_id": "a", "new_source": source}});
+        decision_of(hook(dir, "pre-tool-use", payload))
+    };
+    assert_eq!(edit("import os\nimport requests"), "deny");
+    assert_ne!(edit("import os, sys"), "deny");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "notebook"]);
+    // The commit check sees it too, and only what is new in the cell.
+    std::fs::write(&path, notebook("import os\nimport requests")).unwrap();
+    let out = run(dir, &["check"], "");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!out.status.success() && text.contains("n.ipynb:"), "{text}");
+    git(dir, &["commit", "-qam", "kept", "--no-verify"]);
+    std::fs::write(&path, notebook("import os\nimport requests\nx = 1")).unwrap();
+    ok(dir, &["check"]);
+}

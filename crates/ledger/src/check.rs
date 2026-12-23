@@ -7,8 +7,7 @@ use crate::manifest;
 use crate::record::Record;
 use crate::scope::Scope;
 use ingrain_core::LineRange;
-use ingrain_engine::lang;
-use ingrain_engine::{CompiledRule, Parsed, imports};
+use ingrain_engine::{CompiledRule, Parsed, code, imports};
 use std::collections::HashMap;
 
 /// One file as it will be after the change.
@@ -17,7 +16,8 @@ pub struct Target {
     pub content: String,
     /// Added lines (1-based). `None` means the whole file counts as added.
     pub added: Option<Vec<LineRange>>,
-    /// The file before the change (`None` for a new file). Used to compare manifests.
+    /// The file before the change (`None` for a new file). Used to compare manifests and
+    /// notebooks.
     pub before: Option<String>,
 }
 
@@ -85,13 +85,29 @@ impl<'a> Checker<'a> {
     }
 
     pub fn check(&self, target: &Target) -> Vec<Violation> {
-        let lines: Vec<&str> = target.content.lines().collect();
-        let parsed = match lang::detect(&target.path) {
-            Some(l) => Some(Parsed::new(l, &target.content)),
-            None => {
-                lang::script(&target.path, &target.content).map(|(l, code)| Parsed::new(l, &code))
+        let code = code::of(&target.path, &target.content);
+        // A notebook is checked as the code of its cells, and reported on the file's lines.
+        if let Some(code) = &code
+            && let Some(added) =
+                code.added_lines(target.before.as_deref(), |line| target.is_added(line))
+        {
+            let cells = Target {
+                path: target.path.clone(),
+                content: code.text.clone(),
+                added: Some(added.iter().map(|n| LineRange::new(*n, *n)).collect()),
+                before: None,
+            };
+            let mut found = self.check_code(&cells, Some(Parsed::new(code.lang, &code.text)));
+            for v in &mut found {
+                v.line = code.file_line(v.line);
             }
-        };
+            return found;
+        }
+        self.check_code(target, code.map(|c| Parsed::new(c.lang, &c.text)))
+    }
+
+    fn check_code(&self, target: &Target, parsed: Option<Parsed>) -> Vec<Violation> {
+        let lines: Vec<&str> = target.content.lines().collect();
         let imported = match &parsed {
             Some(p)
                 if self
@@ -360,6 +376,11 @@ mod tests {
             ("a.py", "import os; import requests\n", 1),
             ("a.py", "from google import genai\n", 1),
             ("a.py", "x = __import__('requests')\n", 1),
+            (
+                "n.ipynb",
+                "{\"cells\":[\n{\"cell_type\":\"code\",\"source\":\"import os\\nimport requests\"}]}",
+                2,
+            ),
             ("a.rs", "use reqwest::Client; // http\n", 1),
             ("a.rs", "pub(crate) use reqwest::Client;\n", 1),
             ("a.rs", "use tokio::{\n    io,\n    fs,\n};\n", 3),
@@ -380,6 +401,10 @@ mod tests {
             ("a.ts", "// const a = require('axios')\n"),
             ("a.rs", "use tokio::io;\nuse crate::reqwest::X;\n"),
             ("A.vue", "<template>\nimport a from 'axios'\n</template>\n"),
+            (
+                "n.ipynb",
+                r#"{"cells":[{"cell_type":"markdown","source":"import requests"}]}"#,
+            ),
         ] {
             assert!(lines(path, src).is_empty(), "{path}: {src}");
         }
