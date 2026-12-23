@@ -1,9 +1,9 @@
-//! `ingrain hook <event>`: the Claude Code hooks. Every hook fails open: if anything goes wrong,
+//! `ingrain hook <event>`: the Claude Code and Codex hooks. Every hook fails open: if anything goes wrong,
 //! the agent's session continues.
 //!
 //! - session-start: repo-wide decisions go into the session.
 //! - pre-tool-use: the edit is simulated; an added line that breaks a decision's check is denied.
-//!   Otherwise the decisions scoped to the file are shown, once per session.
+//!   Otherwise the decisions scoped to the file are shown, once per agent.
 //! - post-tool-use: learned rules run on the edited file; block-mode hits send the agent back.
 //! - stop: rules and decisions are re-checked on the files this session edited.
 
@@ -12,6 +12,7 @@ use crate::bash;
 use crate::check::{self, Finding};
 use crate::hitlog::Event as HitEvent;
 use crate::overrides;
+use crate::patch;
 use crate::repo::Repo;
 use crate::session::{BashSnapshot, Session};
 use anyhow::Result;
@@ -21,11 +22,14 @@ use ingrain_ledger::{Checker, Record, Target, Violation, message};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// Decisions shown per file and at session start; the rest are listed by count.
 const SHOW_MAX: usize = 8;
+
+/// Codex's tool for every file edit.
+const PATCH_TOOL: &str = "apply_patch";
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub enum Event {
@@ -35,7 +39,7 @@ pub enum Event {
     Stop,
 }
 
-pub fn run(dir: &Path, event: Event, from_plugin: bool) -> Outcome {
+pub fn run(dir: &Path, event: Event, from_plugin: bool, codex: bool) -> Outcome {
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
     let payload: Value = serde_json::from_str(&input).unwrap_or(json!({}));
@@ -45,11 +49,51 @@ pub fn run(dir: &Path, event: Event, from_plugin: bool) -> Outcome {
         handle(dir, event, &payload)
     };
     match result {
+        Ok(Some(answer)) if codex => println!("{}", for_codex(answer)),
         Ok(Some(answer)) => println!("{answer}"),
         Ok(None) => {}
         Err(e) => eprintln!("ingrain hook error (ignored): {e:#}"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// `1 broken rule`, `2 broken rules`.
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Codex hooks can't ask the person, and Codex goes ahead when one tries to. What Claude Code would
+/// ask about is refused, with what to do instead.
+fn for_codex(mut answer: Value) -> Value {
+    let tell = |text: &mut Value| {
+        if let Some(t) = text.as_str() {
+            *text = json!(
+                t.replace(
+                    "keep it and add a comment",
+                    "tell the person why: in Codex only they can add",
+                )
+                .replace("; the person is asked to approve it", "")
+            );
+        }
+    };
+    if let Some(reason) = answer.get_mut("reason") {
+        tell(reason);
+    }
+    // Codex rejects an answer with fields the event doesn't have: only change what is there.
+    if let Some(output) = answer.get_mut("hookSpecificOutput") {
+        if output["permissionDecision"] == "ask" {
+            let why = output["permissionDecisionReason"].as_str().unwrap_or("");
+            output["permissionDecisionReason"] = json!(format!(
+                "{why} This needs the person's approval, which ingrain can't ask for in Codex: tell \
+                 them what you wanted to do, so they can do it themselves. Don't look for another way."
+            ));
+            output["permissionDecision"] = json!("deny");
+        }
+        if let Some(reason) = output.get_mut("permissionDecisionReason") {
+            tell(reason);
+        }
+    }
+    answer
 }
 
 /// A plugin hook (`--from-plugin`) answers only in repos set up for ingrain whose own Claude Code
@@ -101,12 +145,17 @@ pub fn handle(dir: &Path, event: Event, payload: &Value) -> Result<Option<Value>
     if let Event::PreToolUse = event {
         let git = ingrain_core::Git::open(dir)?;
         // Personal stores never reach git, so there is no first setup to let through.
-        if let Some(rel) = edited_file(payload).and_then(|f| bash::personal_reviewed_file(&git, f))
+        let files = edited_files(payload, dir);
+        if let Some(rel) = files
+            .iter()
+            .find_map(|f| bash::personal_reviewed_file(&git, f))
         {
             return Ok(Some(deny(reviewed_message(&rel))));
         }
-        if let Some(rel) = edited_path(&git, payload)
-            && bash::is_reviewed_file(&rel)
+        if let Some(rel) = files
+            .iter()
+            .filter_map(|f| git.relative_in_repo(f))
+            .find(|rel| bash::is_reviewed_file(rel))
             && project_set_up(&git)
             && !is_first_setup(&git)
         {
@@ -139,6 +188,7 @@ pub fn handle(dir: &Path, event: Event, payload: &Value) -> Result<Option<Value>
         Event::SessionStart => {
             // Remember a ledger committed outside agent sessions before an agent can hide it.
             ledger_committed(&repo.git);
+            crate::session::clean_up(&sessions);
             session_start(&decisions, &mut session, payload)
         }
         Event::PreToolUse if tool == "Bash" => {
@@ -174,16 +224,17 @@ pub fn handle(dir: &Path, event: Event, payload: &Value) -> Result<Option<Value>
             }
             bash_ask.map(|why| ask(format!("ingrain: {why}")))
         }
-        Event::PreToolUse => pre_tool_use(&repo, &decisions, &mut session, payload),
-        Event::PostToolUse => post_tool_use(&repo, &decisions, &mut session, payload)?,
+        Event::PreToolUse => pre_tool_use(&repo, &decisions, &mut session, payload, dir),
+        Event::PostToolUse => post_tool_use(&repo, &decisions, &mut session, payload, dir)?,
         Event::Stop => stop(&repo, &decisions, &mut session)?,
     };
     // Hooks for parallel tool calls can overlap: keep what others recorded meanwhile. The answer
     // is already decided; failing to save state must not drop it.
-    let consumed = matches!(event, Event::PostToolUse)
-        .then_some(tool_use_id.as_deref())
-        .flatten();
-    session.merge(Session::load(&sessions, session_id), consumed);
+    let forgot = (matches!(event, Event::SessionStart) && context_was_dropped(payload))
+        .then_some(payload["agent_id"].as_str());
+    let _lock = crate::session::lock(&sessions);
+    let on_disk = Session::load(&sessions, session_id);
+    session.merge(on_disk, tool_use_id.as_deref(), forgot);
     if let Err(e) = session.save(&sessions, session_id) {
         eprintln!("ingrain: couldn't save hook state: {e:#}");
     }
@@ -583,24 +634,73 @@ fn deny(reason: String) -> Value {
         "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason } })
 }
 
-/// The file an edit targets, as the tool gave it.
-fn edited_file(payload: &Value) -> Option<&Path> {
+/// The files an edit touches, including ones a patch deletes or moves away.
+fn edited_files(payload: &Value, dir: &Path) -> Vec<PathBuf> {
     let input = &payload["tool_input"];
+    if payload["tool_name"] == PATCH_TOOL {
+        return patch::parse(input["command"].as_str().unwrap_or(""))
+            .iter()
+            .flat_map(|c| [Some(&c.path), c.move_to.as_ref()])
+            .flatten()
+            .map(|p| dir.join(p))
+            .collect();
+    }
     input["file_path"]
         .as_str()
         .or_else(|| input["notebook_path"].as_str())
-        .map(Path::new)
+        .map(|p| dir.join(p))
+        .into_iter()
+        .collect()
 }
 
-/// The repo-relative path an edit targets; `None` for files outside the repository.
-fn edited_path(git: &ingrain_core::Git, payload: &Value) -> Option<String> {
-    git.relative_in_repo(edited_file(payload)?)
+/// One file of the repository before an edit, and after it where that is known.
+struct Edit {
+    rel: String,
+    current: Option<String>,
+    after: Option<String>,
+}
+
+/// What a tool call will do to files in the repository.
+fn edits(repo: &Repo, payload: &Value, dir: &Path) -> Vec<Edit> {
+    let input = &payload["tool_input"];
+    if payload["tool_name"] == PATCH_TOOL {
+        return patch::parse(input["command"].as_str().unwrap_or(""))
+            .iter()
+            .filter_map(|change| {
+                let read = |p: &str| repo.read(&repo.git.relative_in_repo(&dir.join(p))?);
+                let current = read(&change.path);
+                Some(Edit {
+                    rel: repo.git.relative_in_repo(&dir.join(change.target()?))?,
+                    after: change.apply(current.as_deref()),
+                    current,
+                })
+            })
+            .collect();
+    }
+    let tool = payload["tool_name"].as_str().unwrap_or("");
+    edited_files(payload, dir)
+        .iter()
+        .filter_map(|f| repo.git.relative_in_repo(f))
+        .map(|rel| {
+            let current = repo.read(&rel);
+            Edit {
+                after: apply_edit(tool, input, current.as_deref()),
+                current,
+                rel,
+            }
+        })
+        .collect()
+}
+
+/// After /compact or /clear the model no longer has what it was shown.
+fn context_was_dropped(payload: &Value) -> bool {
+    matches!(payload["source"].as_str(), Some("compact" | "clear"))
 }
 
 fn session_start(decisions: &[Record], session: &mut Session, payload: &Value) -> Option<Value> {
-    // After /compact or /clear the model no longer has what it was shown.
-    if matches!(payload["source"].as_str(), Some("compact" | "clear")) {
-        session.shown.clear();
+    let seen = session.shown_mut(payload["agent_id"].as_str());
+    if context_was_dropped(payload) {
+        seen.clear();
     }
     if decisions.is_empty() {
         return None;
@@ -611,7 +711,7 @@ fn session_start(decisions: &[Record], session: &mut Session, payload: &Value) -
         .collect();
     let scoped = decisions.len() - wide.len();
     let shown: Vec<&Record> = wide.iter().take(SHOW_MAX).copied().collect();
-    session.shown.extend(shown.iter().map(|r| r.id.clone()));
+    seen.extend(shown.iter().map(|r| r.id.clone()));
     Some(context(
         "SessionStart",
         message::session(&shown, scoped, wide.len() - shown.len()),
@@ -623,63 +723,63 @@ fn pre_tool_use(
     decisions: &[Record],
     session: &mut Session,
     payload: &Value,
+    dir: &Path,
 ) -> Option<Value> {
     // Not recorded as edited here: the edit may still be denied. PostToolUse records it.
-    let rel = edited_path(&repo.git, payload)?;
     let tool = payload["tool_name"].as_str().unwrap_or("");
-    let current = repo.read(&rel);
-    let after = apply_edit(tool, &payload["tool_input"], current.as_deref());
+    let edits = edits(repo, payload, dir);
+    let checker = Checker::new(decisions);
 
     // An ignore comment is an exception to a rule or decision: a person grants it. Asked
     // after the decision check, so approving the comment can't let a broken decision through.
-    let ask_ignore = adds_ignore_comment(
-        tool,
-        &payload["tool_input"],
-        current.as_deref(),
-        after.as_deref(),
-    )
-    .map(ask);
+    let ask_ignore = edits
+        .iter()
+        .find_map(|e| {
+            let (current, after) = (e.current.as_deref(), e.after.as_deref());
+            adds_ignore_comment(tool, &payload["tool_input"], current, after)
+        })
+        .map(ask);
 
-    // Check what the file would look like after this edit, before it happens.
-    if let Some(after) = &after
-        && !decisions.is_empty()
-    {
-        let added = added_lines(current.as_deref().unwrap_or(""), after);
-        let checker = Checker::new(decisions);
-        if !checker.is_empty() && !added.is_empty() {
-            let target = Target {
-                path: rel.clone(),
+    // Check what the files would look like after this edit, before it happens.
+    let mut found: Vec<Violation> = Vec::new();
+    for edit in edits.iter().filter(|_| !checker.is_empty()) {
+        let Some(after) = &edit.after else { continue };
+        let added = added_lines(edit.current.as_deref().unwrap_or(""), after);
+        if !added.is_empty() {
+            found.extend(checker.check(&Target {
+                path: edit.rel.clone(),
                 content: after.clone(),
                 added: Some(added),
-                before: current.clone(),
-            };
-            let found = checker.check(&target);
-            let broken: Vec<&Violation> = found.iter().filter(|v| v.overridden.is_none()).collect();
-            if !broken.is_empty() {
-                return Some(deny(message::violations(&broken, decisions, true)));
-            }
+                before: edit.current.clone(),
+            }));
         }
+    }
+    let broken: Vec<&Violation> = found.iter().filter(|v| v.overridden.is_none()).collect();
+    if !broken.is_empty() {
+        return Some(deny(message::violations(&broken, decisions, true)));
     }
     if ask_ignore.is_some() {
         return ask_ignore;
     }
 
-    // Otherwise, show the decisions for this file that the agent hasn't seen yet.
-    let content = after.as_deref().or(current.as_deref());
-    let new: Vec<&Record> = scope::applicable(decisions, &rel, content)
-        .into_iter()
-        .map(|(r, _)| r)
-        .filter(|r| !session.shown.contains(&r.id))
-        .collect();
-    if new.is_empty() {
-        return None;
+    // Otherwise, show the decisions for these files that the agent hasn't seen yet.
+    let seen = session.shown_mut(payload["agent_id"].as_str());
+    let mut texts: Vec<String> = Vec::new();
+    for edit in &edits {
+        let content = edit.after.as_deref().or(edit.current.as_deref());
+        let new: Vec<&Record> = scope::applicable(decisions, &edit.rel, content)
+            .into_iter()
+            .map(|(r, _)| r)
+            .filter(|r| !seen.contains(&r.id))
+            .collect();
+        if new.is_empty() {
+            continue;
+        }
+        let shown: Vec<&Record> = new.iter().take(SHOW_MAX).copied().collect();
+        seen.extend(shown.iter().map(|r| r.id.clone()));
+        texts.push(message::scoped(&edit.rel, &shown, new.len() - shown.len()));
     }
-    let shown: Vec<&Record> = new.iter().take(SHOW_MAX).copied().collect();
-    session.shown.extend(shown.iter().map(|r| r.id.clone()));
-    Some(context(
-        "PreToolUse",
-        message::scoped(&rel, &shown, new.len() - shown.len()),
-    ))
+    (!texts.is_empty()).then(|| context("PreToolUse", texts.join("\n")))
 }
 
 fn post_tool_use(
@@ -687,7 +787,9 @@ fn post_tool_use(
     decisions: &[Record],
     session: &mut Session,
     payload: &Value,
+    dir: &Path,
 ) -> Result<Option<Value>> {
+    let is_patch = payload["tool_name"] == PATCH_TOOL;
     let is_bash = payload["tool_name"].as_str() == Some("Bash");
     let files: Vec<String> = if is_bash {
         // Only files the command changed, not the person's own uncommitted work.
@@ -869,7 +971,12 @@ fn post_tool_use(
             .filter(|p| repo.git.root().join(p).is_file())
             .collect()
     } else {
-        edited_path(&repo.git, payload).into_iter().collect()
+        edited_files(payload, dir)
+            .iter()
+            // A patch can delete files and move them away.
+            .filter(|f| !is_patch || f.is_file())
+            .filter_map(|f| repo.git.relative_in_repo(f))
+            .collect()
     };
     if files.is_empty() {
         return Ok(None);
@@ -888,7 +995,8 @@ fn post_tool_use(
     let block = super::check::active(&findings, Mode::Block);
     let warn = super::check::active(&findings, Mode::Warn);
     // Edits were checked against decisions before they ran; shell commands only can be after.
-    let broken: Vec<Violation> = if is_bash && !decisions.is_empty() {
+    // Codex may have placed a patch where the check before it couldn't tell.
+    let broken: Vec<Violation> = if (is_bash || is_patch) && !decisions.is_empty() {
         let checker = Checker::new(decisions);
         repo.decision_targets(&DiffBase::Head, Some(&files))?
             .iter()
@@ -991,10 +1099,17 @@ fn stop(repo: &Repo, decisions: &[Record], session: &mut Session) -> Result<Opti
             eprintln!("ingrain: couldn't log unresolved hits: {e:#}");
         }
         let note = format!(
-            "ingrain: turn ended with {} broken rules and {} broken decisions after {} attempts",
-            unresolved.len(),
-            broken.len(),
-            repo.config.stop_max_attempts
+            "ingrain: turn ended with {} after {}",
+            [
+                (unresolved.len(), "broken rule"),
+                (broken.len(), "broken decision"),
+            ]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| count(n, what))
+            .collect::<Vec<_>>()
+            .join(" and "),
+            count(repo.config.stop_max_attempts as usize, "attempt"),
         );
         eprintln!("{note}");
         return Ok(Some(json!({ "systemMessage": note })));
@@ -1013,7 +1128,46 @@ fn stop(repo: &Repo, decisions: &[Record], session: &mut Session) -> Result<Opti
     Ok(Some(json!({ "decision": "block", "reason": reason })))
 }
 
-/// The file after an Edit, MultiEdit or Write, or `None` if the edit wouldn't apply.
+/// The notebook after a NotebookEdit. A cell or notebook that can't be found gives a notebook with
+/// only the new cell, so its code is still checked.
+fn apply_notebook_edit(input: &Value, current: Option<&str>) -> Option<String> {
+    let mode = input["edit_mode"].as_str().unwrap_or("replace");
+    let mut notebook: Value = current
+        .and_then(|t| serde_json::from_str(t).ok())
+        .unwrap_or_else(|| json!({}));
+    let id = input["cell_id"].as_str();
+    let at = notebook["cells"].as_array().and_then(|cells| {
+        let id = id?;
+        // Cells of older notebooks have no id; Claude Code calls them `cell-<index>`.
+        let index = || id.strip_prefix("cell-")?.parse().ok();
+        cells
+            .iter()
+            .position(|c| c["id"] == id)
+            .or_else(index)
+            .filter(|i| *i < cells.len())
+    });
+    if mode == "delete" {
+        notebook["cells"].as_array_mut()?.remove(at?);
+        return Some(notebook.to_string());
+    }
+    let source = input["new_source"].as_str()?;
+    let kind = input["cell_type"].as_str();
+    let new = json!({"cell_type": kind.unwrap_or("code"), "source": source});
+    match (notebook["cells"].as_array_mut(), at) {
+        (Some(cells), Some(i)) if mode == "insert" => cells.insert(i + 1, new),
+        (Some(cells), None) if mode == "insert" && id.is_none() => cells.insert(0, new),
+        (Some(cells), Some(i)) => {
+            cells[i]["source"] = json!(source);
+            if let Some(kind) = kind {
+                cells[i]["cell_type"] = json!(kind);
+            }
+        }
+        _ => notebook["cells"] = json!([new]),
+    }
+    Some(notebook.to_string())
+}
+
+/// The file after an Edit, MultiEdit, Write or NotebookEdit, or `None` if the edit wouldn't apply.
 fn apply_edit(tool: &str, input: &Value, current: Option<&str>) -> Option<String> {
     let replace = |text: &str, e: &Value| -> Option<String> {
         let old = e["old_string"].as_str()?;
@@ -1037,6 +1191,7 @@ fn apply_edit(tool: &str, input: &Value, current: Option<&str>) -> Option<String
             .as_array()?
             .iter()
             .try_fold(current.unwrap_or("").to_owned(), |t, e| replace(&t, e)),
+        "NotebookEdit" => apply_notebook_edit(input, current),
         _ => None,
     }
 }
@@ -1097,6 +1252,35 @@ mod tests {
             apply_edit("Write", &json!({"content": "x"}), None).unwrap(),
             "x"
         );
+    }
+
+    #[test]
+    fn simulates_notebook_edits() {
+        let cur = r#"{"cells":[{"id":"a","cell_type":"code","source":["x\n","y"]},{"cell_type":"markdown","source":"m"}]}"#;
+        let sources = |input: Value, cur: Option<&str>| -> Vec<Value> {
+            let after = apply_edit("NotebookEdit", &input, cur).unwrap();
+            let v: Value = serde_json::from_str(&after).unwrap();
+            let cells = v["cells"].as_array().unwrap();
+            cells.iter().map(|c| c["source"].clone()).collect()
+        };
+        let old = json!(["x\n", "y"]);
+        let replace = json!({"cell_id": "a", "new_source": "z"});
+        assert_eq!(sources(replace, Some(cur)), [json!("z"), json!("m")]);
+        let insert = json!({"cell_id": "cell-1", "new_source": "z", "edit_mode": "insert"});
+        assert_eq!(
+            sources(insert, Some(cur)),
+            [old.clone(), json!("m"), json!("z")]
+        );
+        let first = json!({"new_source": "z", "edit_mode": "insert"});
+        assert_eq!(
+            sources(first, Some(cur)),
+            [json!("z"), old.clone(), json!("m")]
+        );
+        let delete = json!({"cell_id": "cell-1", "new_source": "", "edit_mode": "delete"});
+        assert_eq!(sources(delete, Some(cur)), [old]);
+        let unknown = json!({"cell_id": "nope", "new_source": "z"});
+        assert_eq!(sources(unknown.clone(), Some(cur)), [json!("z")]);
+        assert_eq!(sources(unknown, None), [json!("z")]);
     }
 
     #[test]

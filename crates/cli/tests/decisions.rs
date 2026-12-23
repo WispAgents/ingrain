@@ -1744,3 +1744,168 @@ fn restoring_an_older_decision_is_reported() {
     let after = hook(dir, "post-tool-use", payload).expect("reported");
     assert_eq!(after["decision"], "block");
 }
+
+#[test]
+fn each_subagent_is_shown_a_decision_once() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook"]);
+    ok(dir, &["add", "Use the client", "--scope", "src/billing/**"]);
+    let shown = |agent: Option<&str>| {
+        let mut payload = json!({"session_id": "s", "cwd": dir, "tool_name": "Edit", "tool_input": {
+            "file_path": dir.join("src/billing/charge.ts"), "old_string": "1", "new_string": "2"}});
+        if let Some(id) = agent {
+            payload["agent_id"] = json!(id);
+        }
+        hook(dir, "pre-tool-use", payload).is_some_and(|v| v.to_string().contains("D-0001"))
+    };
+    assert!(shown(None));
+    assert!(!shown(None));
+    assert!(
+        shown(Some("sub-1")),
+        "a subagent has none of the main agent's context"
+    );
+    assert!(!shown(Some("sub-1")));
+    assert!(shown(Some("sub-2")));
+    // Compacting the main conversation doesn't touch what the subagents have.
+    let compact = json!({"session_id": "s", "cwd": dir, "source": "compact"});
+    hook(dir, "session-start", compact);
+    assert!(shown(None));
+    assert!(!shown(Some("sub-1")));
+}
+
+#[test]
+fn parallel_hooks_keep_each_others_state() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook"]);
+    for round in 0..4 {
+        let session = format!("p{round}");
+        let snapshots_after = |event: &'static str| {
+            std::thread::scope(|scope| {
+                for i in 0..8 {
+                    let payload = json!({"session_id": session, "cwd": dir, "tool_name": "Bash",
+                        "tool_use_id": format!("b{i}"), "tool_input": {"command": "ls"}});
+                    scope.spawn(move || hook(dir, event, payload));
+                }
+            });
+            let file = dir.join(format!(".git/ingrain/sessions/{session}.json"));
+            let state: Value =
+                serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            state["bash"].as_object().unwrap().len()
+        };
+        assert_eq!(snapshots_after("pre-tool-use"), 8);
+        // One used up isn't put back by a hook that loaded it before.
+        assert_eq!(snapshots_after("post-tool-use"), 0);
+    }
+}
+
+#[test]
+fn notebook_edits_are_checked_before_they_land() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook"]);
+    ok(dir, &["add", "No requests", "--forbid-import", "requests"]);
+    let path = dir.join("n.ipynb");
+    let notebook = |source: &str| {
+        let cells = json!([{"id": "a", "cell_type": "code", "source": source}]);
+        serde_json::to_string_pretty(&json!({"cells": cells})).unwrap()
+    };
+    std::fs::write(&path, notebook("import os")).unwrap();
+    let edit = |source: &str| {
+        let payload = json!({"session_id": "n", "cwd": dir, "tool_name": "NotebookEdit",
+            "tool_input": {"notebook_path": path, "cell_id": "a", "new_source": source}});
+        decision_of(hook(dir, "pre-tool-use", payload))
+    };
+    assert_eq!(edit("import os\nimport requests"), "deny");
+    assert_ne!(edit("import os, sys"), "deny");
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "notebook"]);
+    // The commit check sees it too, and only what is new in the cell.
+    std::fs::write(&path, notebook("import os\nimport requests")).unwrap();
+    let out = run(dir, &["check"], "");
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(!out.status.success() && text.contains("n.ipynb:"), "{text}");
+    git(dir, &["commit", "-qam", "kept", "--no-verify"]);
+    std::fs::write(&path, notebook("import os\nimport requests\nx = 1")).unwrap();
+    ok(dir, &["check"]);
+}
+
+#[test]
+fn codex_patches_are_checked_like_edits() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook", "--codex"]);
+    let hooks = std::fs::read_to_string(dir.join(".codex/hooks.json")).unwrap();
+    assert!(hooks.contains("ingrain hook pre-tool-use --codex"));
+    ok(dir, &["add", "No axios", "--forbid-import", "axios"]);
+    ok(dir, &["add", "Use the client", "--scope", "src/billing/**"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "set up ingrain"]);
+    let call = |event: &str, tool: &str, command: &str| {
+        let payload = json!({"session_id": "x", "turn_id": "t", "cwd": dir, "tool_name": tool,
+            "tool_use_id": "c1", "tool_input": {"command": command}});
+        let out = run(dir, &["hook", event, "--codex"], &payload.to_string());
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (!text.is_empty()).then(|| serde_json::from_str::<Value>(&text).unwrap())
+    };
+    let patch = |body: &str| {
+        let text = format!("*** Begin Patch\n{body}\n*** End Patch");
+        call("pre-tool-use", "apply_patch", &text)
+    };
+    // The second file of a patch breaks a decision.
+    let bad = patch(
+        "*** Update File: src/billing/charge.ts\n@@\n-export const charge = () => 1;\n+export const charge = () => 2;\n*** Add File: src/new.ts\n+import a from 'axios';",
+    );
+    assert_eq!(decision_of(bad), "deny");
+    let fine = patch(
+        "*** Update File: src/billing/charge.ts\n@@\n-export const charge = () => 1;\n+export const charge = () => 2;",
+    );
+    assert!(fine.unwrap().to_string().contains("Use the client"));
+    // Reviewed files, however the patch touches them.
+    for body in [
+        "*** Delete File: decisions/D-0001.yml",
+        "*** Update File: decisions/D-0001.yml\n*** Move to: x.yml\n@@\n-a\n+b",
+        "*** Update File: src/ui.ts\n*** Move to: decisions/D-0001.yml\n@@\n-a\n+b",
+    ] {
+        assert_eq!(decision_of(patch(body)), "deny", "{body}");
+    }
+    // Codex would ignore `ask` and go ahead.
+    let ignore = patch(
+        "*** Add File: src/i.ts\n+// decisions-ignore D-0001: because\n+import a from 'axios';",
+    );
+    assert_eq!(decision_of(ignore), "deny");
+    let rm = call("pre-tool-use", "Bash", "rm -r decisions");
+    assert_eq!(decision_of(rm), "deny");
+    // After the edit, what is really on disk counts.
+    std::fs::write(dir.join("src/ui.ts"), "import a from 'axios';\n").unwrap();
+    let text = "*** Begin Patch\n*** Update File: src/ui.ts\n@@\n-q\n+w\n*** End Patch";
+    let after = call("post-tool-use", "apply_patch", text).expect("reported");
+    assert_eq!(after["decision"], "block");
+    let stop = call("stop", "", "").expect("sent back");
+    assert_eq!(stop["decision"], "block");
+    // Codex drops the whole answer when it has a field the event doesn't.
+    assert!(stop.get("hookSpecificOutput").is_none(), "{stop}");
+    assert!(!stop.to_string().contains("asked to approve"), "{stop}");
+}
+
+#[test]
+fn moving_a_manifest_adds_no_dependency() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook"]);
+    ok(dir, &["add", "No redis", "--forbid-dep", "redis"]);
+    let manifest = |name: &str| {
+        format!(
+            "{{\n  \"name\": \"{name}\",\n  \"private\": true,\n  \"license\": \"MIT\",\n  \"dependencies\": {{\n    \"redis\": \"1\"\n  }}\n}}\n"
+        )
+    };
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::write(dir.join("a/package.json"), manifest("a")).unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "had it", "--no-verify"]);
+    git(dir, &["mv", "a", "b"]);
+    std::fs::write(dir.join("b/package.json"), manifest("b")).unwrap();
+    git(dir, &["add", "."]);
+    ok(dir, &["check", "--staged"]);
+}

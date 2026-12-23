@@ -55,7 +55,7 @@ can't be edited by agents, and are checked together by `ingrain check`, the pre-
 ```sh
 brew install wispagents/tap/ingrain   # macOS and Linux
 # or from source, any OS:
-cargo install --locked --git https://github.com/WispAgents/ingrain --tag v0.4.0 ingrain
+cargo install --locked --git https://github.com/WispAgents/ingrain --tag v0.5.0 ingrain
 ```
 
 Prebuilt binaries for macOS, Linux and Windows (x64 and arm64) are on the
@@ -95,7 +95,13 @@ npx skills add WispAgents/ingrain
 
 The plugin's hooks act only in repos set up with `ingrain init`, and step aside where the repo's
 own `.claude/settings.json` already runs ingrain (no double checks). Without the `ingrain` binary
-they do nothing. Agents without hooks get an ingrain section in AGENTS.md (`ingrain init --agents-md`) and are caught by pre-commit and CI.
+they do nothing.
+
+**Codex:** `ingrain init --codex` adds the same hooks to `.codex/hooks.json`. Run `/hooks` in Codex
+once to trust them. Codex hooks can refuse but not ask you, so what Claude Code would ask you to
+approve is refused there, and the agent tells you what it wanted to do.
+
+Agents without hooks (Cursor, Copilot, …) get an ingrain section in AGENTS.md (`ingrain init --agents-md`) and are caught by pre-commit and CI.
 
 ## Quick start
 
@@ -189,15 +195,17 @@ the project store when the repo has `decisions/` or `.corrections/`, else to the
   first-setup exception for personal stores.
 - `$INGRAIN_HOME` and `$XDG_CONFIG_HOME` must be absolute paths; relative ones are ignored.
 
-## What the agent sees (Claude Code)
+## What the agent sees (Claude Code, Codex)
 
-`ingrain init` adds one hook command per event to `.claude/settings.json` (`ingrain hook <event>`).
+`ingrain init` adds one hook command per event to `.claude/settings.json` (`ingrain hook <event>`),
+and `ingrain init --codex` to `.codex/hooks.json`, where `apply_patch` is checked like Edit and Write.
+Where the table says the person is asked, Codex refuses instead: its hooks can't ask.
 Each is a no-op for teammates who don't have ingrain installed, and all of them fail open.
 
 | Hook | What happens |
 |---|---|
 | `SessionStart` | Repo-wide decisions go into the session, plus how to propose a new one |
-| `PreToolUse` on Edit / Write / MultiEdit / NotebookEdit | The edit is simulated first. If an added line breaks a decision's check, the edit is **denied** with the decision and the way out. An edit that adds an `ingrain-ignore` / `decisions-ignore` comment asks the person first. Otherwise the decisions scoped to that file are shown, each once per session |
+| `PreToolUse` on Edit / Write / MultiEdit / NotebookEdit | The edit is simulated first. If an added line breaks a decision's check, the edit is **denied** with the decision and the way out. An edit that adds an `ingrain-ignore` / `decisions-ignore` comment asks the person first. Otherwise the decisions scoped to that file are shown, each once per agent (subagents too) |
 | `PreToolUse` on Bash | A command that could write accepted decisions, rules or `.corrections/config.yml` (`sed -i`, `>`, `mv`, `rm`, …), or that accepts, rejects or retunes them (`ingrain rules mode`, `ingrain decisions accept`, …), or `git commit --no-verify`, asks the person first |
 | `PostToolUse` on Edit / Write / MultiEdit / NotebookEdit / Bash | Learned rules run on the edited file, or on the files the shell command changed (decisions too, since a command can't be simulated). Warn: a note to the agent. Block: the agent must fix it, with the past human fix shown |
 | `Stop` | Rules and decisions are re-checked on the files this session edited. Something broken sends the turn back, up to `stop_max_attempts` times; after that the turn ends and the person is told |
@@ -257,8 +265,8 @@ scope:
 category: convention      # convention | constraint | api_change | architecture | scope
 status: accepted          # accepted | superseded (proposals live in decisions/pending/)
 checks:                   # optional; without checks a decision is shown, not enforced
-  forbid_imports: [axios]
-  forbid_deps: [redis]    # package.json, pyproject.toml, requirements*.txt, Cargo.toml, go.mod
+  forbid_imports: [axios] # JS/TS, Vue, Svelte, Python, Go, Rust, Java, Kotlin, C#, Ruby, PHP, Swift, Scala, C/C++
+  forbid_deps: [redis]    # package.json, pyproject.toml, requirements*.txt/.in, Pipfile, Cargo.toml, go.mod, Gemfile, composer.json
   forbid_patterns:
   - language: TypeScript
     pattern: fetch($$$A)  # ast-grep pattern
@@ -306,13 +314,13 @@ later corrected (at least 3, and half of all hits, per the mined corrections); `
 
 | | |
 |---|---|
-| `init [--local \| --global]` | Create `decisions/` and `.corrections/` (or a personal store), install hooks |
+| `init [--codex] [--agents-md] [--local \| --global]` | Create `decisions/` and `.corrections/` (or a personal store), install hooks |
 | `--local`, `--global` | Before any command: write to the local or global store instead of the project's |
 | `check [paths] [--staged \| --diff RANGE] [--format text\|json\|github]` | Rules and decisions on added lines |
 | `decisions add \| extract \| review \| accept \| reject \| supersede \| list \| show \| for \| stale` | The decision ledger |
 | `rules mine \| propose [--explain] [--min-corrections N] \| review \| accept \| reject \| list \| mode \| promote \| eval` | Learned rules |
 | `viewer [path] [--select ID] [--wait]` | Open the desktop viewer (`--global viewer`: your personal rules) |
-| `hook <session-start\|pre-tool-use\|post-tool-use\|stop>` | Claude Code hook entry point |
+| `hook <session-start\|pre-tool-use\|post-tool-use\|stop>` | Claude Code and Codex hook entry point |
 
 ## CI
 
@@ -325,7 +333,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: WispAgents/ingrain/action@v0.4.0
+      - uses: WispAgents/ingrain/action@v0.5.0
 ```
 
 ## Layout

@@ -227,7 +227,7 @@ fn learns_a_rule_and_enforces_it_everywhere() {
         answer["systemMessage"]
             .as_str()
             .unwrap()
-            .contains("1 broken rules")
+            .contains("with 1 broken rule after 3 attempts")
     );
 
     // An override with a reason clears it; without a reason it doesn't.

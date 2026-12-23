@@ -4,13 +4,15 @@ use crate::repo::Repo;
 use anyhow::Result;
 use ingrain_core::git::Content;
 use ingrain_core::{DiffBase, Example, LineRange, Mode, RuleFile};
-use ingrain_engine::{CompiledRule, Parsed, lang};
+use ingrain_engine::{CompiledRule, Parsed, code};
 
 /// A file to check and the lines that count.
 pub struct Target {
     pub path: String,
     pub added: Vec<LineRange>,
     pub content: String,
+    /// The file before the change, for a notebook.
+    pub before: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,9 +47,10 @@ pub fn targets(repo: &Repo, base: &DiffBase, only: Option<&[String]>) -> Result<
         None => repo.git.added_lines(base)?,
     };
     let content_side = base.content();
+    let before_rev = base.before_rev(&repo.git);
     let mut out = Vec::new();
     for (path, added) in files {
-        if added.is_empty() || lang::detect(&path).is_none() || repo.is_ignored(&path) {
+        if added.is_empty() || !code::has_code(&path) || repo.is_ignored(&path) {
             continue;
         }
         // Read the side of the diff the line numbers belong to.
@@ -57,7 +60,12 @@ pub fn targets(repo: &Repo, base: &DiffBase, only: Option<&[String]>) -> Result<
             Content::Revision(rev) => repo.git.show(rev, &path),
         };
         if let Some(content) = content {
+            let before = before_rev
+                .as_deref()
+                .filter(|_| code::is_notebook(&path))
+                .and_then(|rev| repo.before(base, rev, &path));
             out.push(Target {
+                before,
                 path,
                 added,
                 content,
@@ -71,22 +79,33 @@ pub fn targets(repo: &Repo, base: &DiffBase, only: Option<&[String]>) -> Result<
 pub fn find(rules: &[(RuleFile, CompiledRule)], targets: &[Target]) -> Vec<Finding> {
     let mut out = Vec::new();
     for t in targets {
+        let Some(code) = code::of(&t.path, &t.content) else {
+            continue;
+        };
         let applicable: Vec<&(RuleFile, CompiledRule)> = rules
             .iter()
-            .filter(|(_, c)| c.applies_to(&t.path))
+            .filter(|(_, c)| c.applies_to_code(code.lang, &t.path))
             .collect();
         if applicable.is_empty() {
             continue;
         }
-        let Some(language) = lang::detect(&t.path) else {
-            continue;
+        let in_file = |line: u32| t.added.iter().any(|a| a.contains(line));
+        let in_cells = code
+            .added_lines(t.before.as_deref(), in_file)
+            .map(|lines| lines.iter().map(|n| LineRange::new(*n, *n)).collect());
+        let added: &Vec<LineRange> = in_cells.as_ref().unwrap_or(&t.added);
+        let parsed = Parsed::new(code.lang, &code.text);
+        // A component's ignore comments may be outside its script.
+        let text = if in_cells.is_some() {
+            &code.text
+        } else {
+            &t.content
         };
-        let parsed = Parsed::new(language, &t.content);
-        let lines: Vec<&str> = t.content.lines().collect();
+        let lines: Vec<&str> = text.lines().collect();
         for (file, compiled) in applicable {
             for hit in compiled.scan(&parsed) {
                 let range = LineRange::new(hit.start_line, hit.end_line);
-                if !t.added.iter().any(|a| a.overlaps(&range)) {
+                if !added.iter().any(|a| a.overlaps(&range)) {
                     continue;
                 }
                 let (override_reason, missing_reason) =
@@ -95,7 +114,7 @@ pub fn find(rules: &[(RuleFile, CompiledRule)], targets: &[Target]) -> Vec<Findi
                     rule: file.id.clone(),
                     mode: file.meta.mode,
                     path: t.path.clone(),
-                    line: hit.start_line,
+                    line: code.file_line(hit.start_line),
                     message: hit.message,
                     matched: hit.matched,
                     example: file.meta.example.clone(),
@@ -237,6 +256,7 @@ mod tests {
     fn only_added_lines_count() {
         let rules = vec![rule(Mode::Block)];
         let t = Target {
+            before: None,
             path: "src/a.ts".into(),
             added: vec![LineRange::new(2, 2)],
             content: "await fetch(old);\nawait fetch(new);\n".into(),

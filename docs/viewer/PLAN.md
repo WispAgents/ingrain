@@ -65,7 +65,7 @@ scope matching). Every write runs this same binary's commands (`decisions accept
 `rules accept|reject|mode`, `decisions extract`), one at a time, so there is one implementation of
 each write and the viewer can never get the files subtly wrong. `ingrain viewer [PATH]` starts
 itself again in the background with `--wait` and returns. It is the default `viewer` Cargo
-feature: Rune needs Rust 1.99 (the CLI alone keeps 1.90, D-0033) and adds about 30 MB and 2.5 ms
+feature: Rune needs Rust 1.99 (the CLI alone keeps 1.90) and adds about 30 MB and 2.5 ms
 of startup. On Linux, Rune links libxkbcommon and libwayland-client, which would stop `ingrain`
 (hooks included) from starting on machines without them, so Linux release binaries are built
 without the feature; Linux desktop users build from source.

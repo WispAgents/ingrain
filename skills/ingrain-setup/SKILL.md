@@ -27,7 +27,7 @@ Run `ingrain --version`. If it works and prints 0.3.0 or later, go to step 2.
 Otherwise ask the user, then install it with the first option that applies:
 
 - macOS or Linux with Homebrew (`brew --version`): `brew install wispagents/tap/ingrain`
-- Rust available (`cargo --version`): `cargo install --locked --git https://github.com/WispAgents/ingrain --tag v0.4.0 ingrain`
+- Rust available (`cargo --version`): `cargo install --locked --git https://github.com/WispAgents/ingrain --tag v0.5.0 ingrain`
 - Otherwise download the archive for this platform from https://github.com/WispAgents/ingrain/releases/latest
   and put the binary on the PATH:
   - macOS / Linux: `ingrain-<version>-<target>.tar.gz` (`aarch64-apple-darwin`, `x86_64-apple-darwin`,
@@ -45,7 +45,9 @@ ingrain init --agents-md
 
 This creates `decisions/` and `.corrections/`, adds ingrain's hooks to `.claude/settings.json`
 (they do nothing for teammates who don't have ingrain), installs a git pre-commit hook, and adds an
-ingrain section to `AGENTS.md` for agents that don't run hooks (Codex, Cursor, Copilot…). Drop
+ingrain section to `AGENTS.md` for agents that don't run hooks (Cursor, Copilot…). If you are
+Codex or the team uses it, add `--codex` (it writes `.codex/hooks.json`; tell the user to run
+`/hooks` in Codex once to trust them). Drop
 `--agents-md` if the user doesn't want AGENTS.md touched.
 
 ### Just for the user: `--local` and `--global`
@@ -78,7 +80,7 @@ vague. Then:
   file in `decisions/pending/` and add a `checks:` block:
   ```yaml
   checks:
-    forbid_deps: [axios]            # package.json, pyproject.toml, requirements*.txt, Cargo.toml, go.mod
+    forbid_deps: [axios]            # package.json, pyproject.toml, requirements*.txt/.in, Pipfile, Cargo.toml, go.mod, Gemfile, composer.json
     forbid_imports: [node-fetch]
     forbid_patterns:
     - language: TypeScript
@@ -109,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - uses: WispAgents/ingrain/action@v0.4.0
+      - uses: WispAgents/ingrain/action@v0.5.0
 ```
 
 ## 5. Commit on a branch

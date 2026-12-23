@@ -51,7 +51,7 @@ pub fn run(dir: &Path, args: Args) -> Outcome {
             LegacyHook::PostEdit => super::hook::Event::PostToolUse,
             LegacyHook::Stop => super::hook::Event::Stop,
         };
-        return super::hook::run(dir, event, false);
+        return super::hook::run(dir, event, false, false);
     }
     let mut repo = Repo::open(dir)?;
     let (base, context) = if args.staged {

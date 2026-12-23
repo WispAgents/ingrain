@@ -6,6 +6,38 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
+### Fixed
+
+- Subagents are shown the decisions for a file they edit. They share the main agent's session id,
+  so a decision the main agent had seen was never shown to them.
+- Hooks of parallel tool calls no longer overwrite each other's state, which could leave what a
+  shell command changed unchecked. Commands running longer than an hour are checked too.
+- Hook state of sessions unused for 30 days is deleted.
+- Commands that only name `decisions` no longer ask first: `cargo test --test decisions`, the title
+  and body of `gh pr create`, and a read piped through `sort` or `tr`.
+- `forbid_imports` reads the syntax tree instead of single lines. It now sees
+  `import os, requests`, a `use` with a trailing comment, `use tokio::{fs, io}`, several imports on
+  one line, one import over several lines, and Rust paths used without `use` (`reqwest::get(…)`).
+  Commented-out imports and imports in docstrings no longer count.
+- A forbidden dependency is reported on the line that declares it. It was the first line with the
+  name in it, so a `decisions-ignore` next to the dependency could have no effect.
+- `forbid_deps` sees `[workspace.dependencies]`, renamed crates (`package = "…"`), `npm:` aliases,
+  Go `replace`, `build-system.requires`, and the uv, PDM and Hatch development dependencies.
+- `rules propose` and `decisions extract` no longer wait forever for a `claude` that hangs: it gets
+  10 minutes per answer, like the API.
+
+### Added
+
+- Codex: `ingrain init --codex` installs the same hooks in `.codex/hooks.json`. Every file in an
+  `apply_patch` is checked before it lands, reviewed files are protected, and decisions are shown.
+- `forbid_imports` also works in Java, Kotlin, C#, Ruby, PHP, Swift, Scala, C and C++, and with
+  `forbid_patterns` in the `<script>` of Vue and Svelte components.
+- Jupyter notebooks: decision checks and learned rules run on the code cells, and an edit that
+  breaks a decision is denied before it lands. Learned rules also run on Vue and Svelte scripts.
+- `forbid_deps` also reads `requirements*.in`, `Pipfile`, `Gemfile` and `composer.json`.
+
 ## [0.4.0] - 2026-11-17
 
 ### Added
@@ -106,7 +138,8 @@ All notable changes to this project are documented here. The format follows
 - First release: learn lint rules from human corrections of agent code, enforce them in Claude Code
   hooks, pre-commit and CI. Prebuilt binaries and a GitHub Action.
 
-[Unreleased]: https://github.com/WispAgents/ingrain/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/WispAgents/ingrain/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/WispAgents/ingrain/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/WispAgents/ingrain/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/WispAgents/ingrain/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/WispAgents/ingrain/compare/v0.2.3...v0.2.4
