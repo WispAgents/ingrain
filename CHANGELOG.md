@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   name in it, so a `decisions-ignore` next to the dependency could have no effect.
 - `forbid_deps` sees `[workspace.dependencies]`, renamed crates (`package = "…"`), `npm:` aliases,
   Go `replace`, `build-system.requires`, and the uv, PDM and Hatch development dependencies.
+- `rules propose` and `decisions extract` no longer wait forever for a `claude` that hangs: it gets
+  10 minutes per answer, like the API.
 
 ### Added
 

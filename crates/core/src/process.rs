@@ -5,8 +5,11 @@
 
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
 
 /// A command for `program`, found on PATH (with Windows extensions). Falls back to the bare name
 /// so the spawn error names the program.
@@ -27,6 +30,58 @@ pub fn find(program: &str) -> Option<PathBuf> {
             .map(|ext| dir.join(format!("{program}{ext}")))
             .find(|p| is_executable(p))
     })
+}
+
+/// Run a command with `input` on its stdin and collect what it prints. It is killed after `limit`,
+/// and no longer waited for when something it started keeps its output open.
+pub fn output_within(mut command: Command, input: &str, limit: Duration) -> Result<Output> {
+    let name = Path::new(command.get_program())
+        .file_stem()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("failed to start `{name}`; is it installed?"))?;
+    // Each pipe has its own thread: a program that fills one while we use another would hang.
+    let mut stdin = child.stdin.take().context("no stdin")?;
+    let input = input.to_owned();
+    std::thread::spawn(move || {
+        // A program that exits without reading it all says why itself.
+        let _ = stdin.write_all(input.as_bytes());
+    });
+    let stdout = read_all(child.stdout.take().context("no stdout")?);
+    let stderr = read_all(child.stderr.take().context("no stderr")?);
+    let start = Instant::now();
+    let late = || anyhow::anyhow!("`{name}` gave no answer in {} seconds", limit.as_secs());
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(late());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let left = || limit.saturating_sub(start.elapsed());
+    Ok(Output {
+        status,
+        stdout: stdout.recv_timeout(left()).map_err(|_| late())?,
+        stderr: stderr.recv_timeout(left()).map_err(|_| late())?,
+    })
+}
+
+fn read_all(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
+    let (done, output) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = pipe.read_to_end(&mut out);
+        let _ = done.send(out);
+    });
+    output
 }
 
 /// Open `path` in `$VISUAL` / `$EDITOR` (notepad on Windows, vi elsewhere) and wait for it.
@@ -83,5 +138,33 @@ mod tests {
         assert!(git.is_file());
         assert!(super::find("surely-not-a-real-program-xyz").is_none());
         assert!(super::find("bin/git").is_none(), "paths aren't looked up");
+    }
+
+    #[test]
+    fn collects_output_and_gives_up_in_time() {
+        use std::time::{Duration, Instant};
+        let mut hash = super::command("git");
+        hash.args(["hash-object", "--stdin"]);
+        // More than a pipe holds.
+        let input = "x".repeat(1 << 20);
+        let out = super::output_within(hash, &input, Duration::from_secs(30)).unwrap();
+        assert!(out.status.success() && out.stdout.len() >= 40);
+
+        #[cfg(unix)]
+        {
+            let mut slow = super::command("sleep");
+            slow.arg("30");
+            let start = Instant::now();
+            let e = super::output_within(slow, "", Duration::from_millis(200)).unwrap_err();
+            assert!(e.to_string().contains("gave no answer"), "{e}");
+            // It exits, but what it started holds its output.
+            let mut parent = super::command("sh");
+            parent.args(["-c", "sleep 30 & exit 0"]);
+            let e = super::output_within(parent, "", Duration::from_millis(500)).unwrap_err();
+            assert!(e.to_string().contains("gave no answer"), "{e}");
+            assert!(start.elapsed() < Duration::from_secs(10));
+        }
+        #[cfg(not(unix))]
+        let _ = Instant::now();
     }
 }

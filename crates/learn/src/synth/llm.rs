@@ -2,12 +2,13 @@
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
-use std::io::Write;
-use std::process::Stdio;
 use std::time::Duration;
 
 /// Default model for rule writing.
 pub const DEFAULT_MODEL: &str = "claude-opus-5-5";
+
+/// How long one answer may take, with either backend.
+const TIMEOUT: Duration = Duration::from_secs(600);
 
 pub trait Llm: Send + Sync {
     fn complete(&self, prompt: &str) -> Result<String>;
@@ -24,7 +25,8 @@ impl Llm for ClaudeCli {
     fn complete(&self, prompt: &str) -> Result<String> {
         // A fresh empty directory: no project CLAUDE.md, settings or hooks get loaded.
         let dir = tempfile::tempdir().context("creating a temp dir for claude")?;
-        let mut child = ingrain_core::process::command("claude")
+        let mut command = ingrain_core::process::command("claude");
+        command
             .args([
                 "-p",
                 "--tools",
@@ -35,18 +37,8 @@ impl Llm for ClaudeCli {
                 "--model",
             ])
             .arg(&self.model)
-            .current_dir(dir.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .context("failed to start `claude`; is Claude Code installed?")?;
-        child
-            .stdin
-            .take()
-            .context("no stdin for claude")?
-            .write_all(prompt.as_bytes())?;
-        let out = child.wait_with_output()?;
+            .current_dir(dir.path());
+        let out = ingrain_core::process::output_within(command, prompt, TIMEOUT)?;
         if !out.status.success() {
             bail!(
                 "claude -p failed: {}",
@@ -70,7 +62,7 @@ pub struct AnthropicApi {
 impl AnthropicApi {
     pub fn new(key: String, model: String) -> Self {
         let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(600)))
+            .timeout_global(Some(TIMEOUT))
             .http_status_as_error(false)
             .build()
             .into();
