@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-23
+
 ### Fixed
 
 - Subagents are shown the decisions for a file they edit. They share the main agent's session id,
@@ -136,7 +138,8 @@ All notable changes to this project are documented here. The format follows
 - First release: learn lint rules from human corrections of agent code, enforce them in Claude Code
   hooks, pre-commit and CI. Prebuilt binaries and a GitHub Action.
 
-[Unreleased]: https://github.com/WispAgents/ingrain/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/WispAgents/ingrain/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/WispAgents/ingrain/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/WispAgents/ingrain/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/WispAgents/ingrain/compare/v0.2.4...v0.3.0
 [0.2.4]: https://github.com/WispAgents/ingrain/compare/v0.2.3...v0.2.4

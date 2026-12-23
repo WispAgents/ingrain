@@ -3,7 +3,7 @@
 ```sh
 brew install wispagents/tap/ingrain   # macOS and Linux
 # or from source, any OS:
-cargo install --locked --git https://github.com/WispAgents/ingrain --tag v0.4.0 ingrain
+cargo install --locked --git https://github.com/WispAgents/ingrain --tag v0.5.0 ingrain
 # on Linux without the GUI libraries, or Rust older than 1.99: add --no-default-features
 ```
 
