@@ -15,6 +15,15 @@ All notable changes to this project are documented here. The format follows
 - Hook state of sessions unused for 30 days is deleted.
 - Commands that only name `decisions` no longer ask first: `cargo test --test decisions`, the title
   and body of `gh pr create`, and a read piped through `sort` or `tr`.
+- `forbid_imports` reads the syntax tree instead of single lines. It now sees
+  `import os, requests`, a `use` with a trailing comment, `use tokio::{fs, io}`, several imports on
+  one line, one import over several lines, and Rust paths used without `use` (`reqwest::get(…)`).
+  Commented-out imports and imports in docstrings no longer count.
+
+### Added
+
+- `forbid_imports` also works in Java, Kotlin, C#, Ruby, PHP, Swift, Scala, C and C++, and with
+  `forbid_patterns` in the `<script>` of Vue and Svelte components.
 
 ## [0.4.0] - 2026-11-17
 
