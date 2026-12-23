@@ -8,7 +8,7 @@ use crate::record::Record;
 use crate::scope::Scope;
 use ingrain_core::LineRange;
 use ingrain_engine::lang;
-use ingrain_engine::{CompiledRule, Parsed};
+use ingrain_engine::{CompiledRule, Parsed, imports};
 use std::collections::HashMap;
 
 /// One file as it will be after the change.
@@ -86,8 +86,23 @@ impl<'a> Checker<'a> {
 
     pub fn check(&self, target: &Target) -> Vec<Violation> {
         let lines: Vec<&str> = target.content.lines().collect();
-        let language = lang::detect(&target.path);
-        let parsed = language.map(|l| Parsed::new(l, &target.content));
+        let parsed = match lang::detect(&target.path) {
+            Some(l) => Some(Parsed::new(l, &target.content)),
+            None => {
+                lang::script(&target.path, &target.content).map(|(l, code)| Parsed::new(l, &code))
+            }
+        };
+        let imported = match &parsed {
+            Some(p)
+                if self
+                    .records
+                    .iter()
+                    .any(|r| !r.checks.forbid_imports.is_empty()) =>
+            {
+                imports(p)
+            }
+            _ => Vec::new(),
+        };
         let new_deps = added_deps(target);
         let mut out = Vec::new();
         for r in &self.records {
@@ -118,33 +133,28 @@ impl<'a> Checker<'a> {
             {
                 continue;
             }
-            if let Some(syntax) = language.and_then(ImportSyntax::of) {
-                for (i, line) in lines.iter().enumerate() {
-                    let n = i as u32 + 1;
-                    if !target.is_added(n) {
-                        continue;
-                    }
-                    let Some(module) = syntax.module(line) else {
+            for import in &imported {
+                for forbidden in &r.checks.forbid_imports {
+                    // The line that brings the forbidden module in. Taking one more name from a
+                    // module that was already imported adds nothing new.
+                    let Some((_, line)) = import
+                        .path
+                        .iter()
+                        .find(|(name, _)| module_matches(name, forbidden))
+                        .filter(|(_, line)| target.is_added(*line))
+                    else {
                         continue;
                     };
-                    for forbidden in &r.checks.forbid_imports {
-                        if module_matches(&module, forbidden) {
-                            out.push(violation(
-                                r,
-                                target,
-                                &lines,
-                                n,
-                                format!("imports `{module}`"),
-                            ));
-                        }
+                    let what = format!("imports `{}`", import.name());
+                    let mut v = violation(r, target, &lines, *line, what);
+                    if v.overridden.is_none() {
+                        v.overridden = ignore_reason(&lines, import.statement, &r.id);
                     }
+                    out.push(v);
                 }
             }
             if let Some(parsed) = &parsed {
                 for rule in self.patterns.get(&r.id).into_iter().flatten() {
-                    if !rule.applies_to(&target.path) {
-                        continue;
-                    }
                     for hit in rule.scan(parsed) {
                         let added = (hit.start_line..=hit.end_line).any(|l| target.is_added(l));
                         if added {
@@ -269,104 +279,12 @@ fn added_deps(t: &Target) -> Vec<String> {
     after.difference(&before).cloned().collect()
 }
 
-/// Import syntax by language family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ImportSyntax {
-    JavaScript,
-    Python,
-    Go,
-    Rust,
-}
-
-impl ImportSyntax {
-    fn of(lang: lang::Lang) -> Option<Self> {
-        use ast_grep_language::SupportLang as L;
-        match lang {
-            L::TypeScript | L::Tsx | L::JavaScript => Some(Self::JavaScript),
-            L::Python => Some(Self::Python),
-            L::Go => Some(Self::Go),
-            L::Rust => Some(Self::Rust),
-            _ => None,
-        }
-    }
-
-    /// The module an (added) line imports.
-    fn module(self, line: &str) -> Option<String> {
-        let t = line.trim();
-        match self {
-            Self::JavaScript => {
-                // `import x from 'm'`, `export * from 'm'`, `} from 'm'` (multi-line), `import 'm'`,
-                // `require('m')`, `import('m')`.
-                let statement = ["import", "export", "}", "from "]
-                    .iter()
-                    .any(|p| t.starts_with(p));
-                if statement
-                    && let Some(pos) = t
-                        .find(" from ")
-                        .or_else(|| t.starts_with("from ").then_some(0))
-                {
-                    return quoted(&t[pos..]);
-                }
-                if t.starts_with("import '") || t.starts_with("import \"") {
-                    return quoted(t);
-                }
-                let pos = t.find("require(").or_else(|| t.find("import("))?;
-                quoted(&t[pos..])
-            }
-            Self::Python => {
-                if let Some(rest) = t.strip_prefix("from ") {
-                    return rest.split_whitespace().next().map(str::to_owned);
-                }
-                let rest = t.strip_prefix("import ")?;
-                rest.split([',', ' '])
-                    .next()
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_owned)
-            }
-            Self::Go => {
-                // `import "m"`, `import alias "m"`, or a line inside an import block.
-                let body = t.strip_prefix("import ").unwrap_or(t);
-                let words: Vec<&str> = body.split_whitespace().collect();
-                let looks_like_spec = matches!(words.len(), 1 | 2)
-                    && body.ends_with('"')
-                    && body.matches('"').count() == 2;
-                looks_like_spec.then(|| quoted(body)).flatten()
-            }
-            Self::Rust => {
-                let rest = t
-                    .strip_prefix("use ")
-                    .or_else(|| t.strip_prefix("pub use "))?;
-                // A real `use` item ends the path with `;` or opens a `{` group.
-                if !(rest.ends_with(';') || rest.contains('{')) {
-                    return None;
-                }
-                let path = rest
-                    .trim_end_matches(';')
-                    .split(['{', ' '])
-                    .next()?
-                    .trim_end_matches("::");
-                path.chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
-                    .then(|| path.to_owned())
-            }
-        }
-    }
-}
-
-fn quoted(s: &str) -> Option<String> {
-    let start = s.find(['\'', '"', '`'])?;
-    let q = s[start..].chars().next()?;
-    let rest = &s[start + 1..];
-    Some(rest[..rest.find(q)?].to_owned())
-}
-
 /// `requests` forbids `requests` and `requests.adapters`; `api/` forbids `../api/client`
 /// but not `../rapi/client`. Matching is on whole segments.
 fn module_matches(module: &str, forbidden: &str) -> bool {
     let forbidden = forbidden.trim();
     if module == forbidden
-        || [".", "/", "::"]
+        || [".", "/", "::", "\\"]
             .iter()
             .any(|sep| module.starts_with(&format!("{forbidden}{sep}")))
     {
@@ -410,50 +328,82 @@ mod tests {
     }
 
     #[test]
-    fn imports_by_language() {
-        use ast_grep_language::SupportLang as L;
-        let js = ImportSyntax::of(L::TypeScript).unwrap();
-        assert_eq!(
-            js.module("import axios from 'axios';").as_deref(),
-            Some("axios")
-        );
-        assert_eq!(js.module("} from \"axios\";").as_deref(), Some("axios"));
-        assert_eq!(
-            js.module("const x = require('node-fetch')").as_deref(),
-            Some("node-fetch")
-        );
-        assert_eq!(
-            js.module("  \"axios\",").as_deref(),
-            None,
-            "a string in a list is not an import"
-        );
-        let py = ImportSyntax::of(L::Python).unwrap();
-        assert_eq!(
-            py.module("from requests.adapters import X").as_deref(),
-            Some("requests.adapters")
-        );
-        assert_eq!(py.module("import os, sys").as_deref(), Some("os"));
-        let go = ImportSyntax::of(L::Go).unwrap();
-        assert_eq!(go.module("\t\"net/http\"").as_deref(), Some("net/http"));
-        assert_eq!(
-            go.module("\tpb \"example.com/proto\"").as_deref(),
-            Some("example.com/proto")
-        );
-        let rs = ImportSyntax::of(L::Rust).unwrap();
-        assert_eq!(
-            rs.module("use reqwest::Client;").as_deref(),
-            Some("reqwest::Client")
-        );
-        assert_eq!(rs.module("use axios only in legacy code"), None);
-        assert!(ImportSyntax::of(L::Json).is_none());
+    fn module_names_match_on_whole_segments() {
         assert!(module_matches("requests.adapters", "requests"));
         assert!(!module_matches("requests_toolbelt", "requests"));
+        assert!(module_matches("GuzzleHttp\\Client", "GuzzleHttp"));
         assert!(module_matches("../api/client", "api/"));
         assert!(!module_matches("../rapi/client", "api/"));
         assert!(!module_matches(
             "@aws-sdk/client-s3-extra",
             "@aws-sdk/client-s3"
         ));
+    }
+
+    #[test]
+    fn imports_are_found_however_they_are_written() {
+        let records = vec![rec(
+            Checks {
+                forbid_imports: ["axios", "requests", "reqwest", "tokio::fs", "google.genai"]
+                    .map(String::from)
+                    .into(),
+                ..Default::default()
+            },
+            &[],
+        )];
+        let checker = Checker::new(&records);
+        let lines = |path: &str, src: &str| -> Vec<u32> {
+            let found = checker.check(&target(path, src, None));
+            found.iter().map(|v| v.line).collect()
+        };
+        for (path, src, line) in [
+            ("a.py", "import os, requests\n", 1),
+            ("a.py", "import os; import requests\n", 1),
+            ("a.py", "from google import genai\n", 1),
+            ("a.py", "x = __import__('requests')\n", 1),
+            ("a.rs", "use reqwest::Client; // http\n", 1),
+            ("a.rs", "pub(crate) use reqwest::Client;\n", 1),
+            ("a.rs", "use tokio::{\n    io,\n    fs,\n};\n", 3),
+            ("a.rs", "async fn f() { reqwest::get(U).await; }\n", 1),
+            ("a.ts", "import type { A } from\n  'axios';\n", 2),
+            ("a.ts", "import b from 'b'; import a from 'axios';\n", 1),
+            (
+                "A.vue",
+                "<template>\n  <p>é</p>\n</template>\n<script setup lang=\"ts\">\nimport a from 'axios'\n</script>\n",
+                5,
+            ),
+        ] {
+            assert_eq!(lines(path, src), [line], "{path}: {src}");
+        }
+        for (path, src) in [
+            ("a.py", "\"\"\"\nfrom requests import x\n\"\"\"\n"),
+            ("a.py", "from . import requests\n"),
+            ("a.ts", "// const a = require('axios')\n"),
+            ("a.rs", "use tokio::io;\nuse crate::reqwest::X;\n"),
+            ("A.vue", "<template>\nimport a from 'axios'\n</template>\n"),
+        ] {
+            assert!(lines(path, src).is_empty(), "{path}: {src}");
+        }
+    }
+
+    #[test]
+    fn extending_an_existing_import_is_not_a_new_import() {
+        let records = vec![rec(
+            Checks {
+                forbid_imports: vec!["reqwest".into()],
+                ..Default::default()
+            },
+            &[],
+        )];
+        let checker = Checker::new(&records);
+        let src = "use reqwest::{\n    Client,\n    Response,\n};\n";
+        let added = |line| Some(vec![LineRange::new(line, line)]);
+        assert!(checker.check(&target("a.rs", src, added(3))).is_empty());
+        assert_eq!(checker.check(&target("a.rs", src, added(1))).len(), 1);
+        // The comment above a statement covers all of it.
+        let src = "// decisions-ignore D-0007: streaming\nimport {\n  a,\n} from 'reqwest';\n";
+        let found = checker.check(&target("a.ts", src, None));
+        assert_eq!(found[0].overridden.as_deref(), Some("streaming"));
     }
 
     #[test]

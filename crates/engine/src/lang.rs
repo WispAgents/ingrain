@@ -10,6 +10,31 @@ pub fn detect(path: &str) -> Option<Lang> {
     SupportLang::from_path(Path::new(path))
 }
 
+/// The `<script>` code of a Vue or Svelte component, on the lines it has in the file: everything
+/// else is blank. TypeScript's grammar reads plain JavaScript too.
+pub fn script(path: &str, source: &str) -> Option<(Lang, String)> {
+    if !(path.ends_with(".vue") || path.ends_with(".svelte")) {
+        return None;
+    }
+    let lower = source.to_ascii_lowercase();
+    let mut code = String::with_capacity(source.len());
+    let blank = |text: &str| -> String { text.chars().filter(|c| *c == '\n').collect() };
+    let mut at = 0;
+    while let Some(open) = lower[at..].find("<script").map(|i| at + i) {
+        let Some(start) = lower[open..].find('>').map(|i| open + i + 1) else {
+            break;
+        };
+        let end = lower[start..]
+            .find("</script")
+            .map_or(source.len(), |i| start + i);
+        code.push_str(&blank(&source[at..start]));
+        code.push_str(&source[start..end]);
+        at = end;
+    }
+    code.push_str(&blank(&source[at..]));
+    Some((SupportLang::TypeScript, code))
+}
+
 /// Parse a language name as written in rule files (`TypeScript`, `ts`, `python`, ...).
 pub fn parse(name: &str) -> Option<Lang> {
     name.parse().ok()
