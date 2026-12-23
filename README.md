@@ -1,4 +1,11 @@
-# ingrain
+<h1>
+  <a href="https://mokh.xyz/ingrain/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/logo/ingrain-dark.svg">
+      <img src="docs/logo/ingrain-light.svg" alt="ingrain" height="72">
+    </picture>
+  </a>
+</h1>
 
 [![ci](https://github.com/WispAgents/ingrain/actions/workflows/ci.yml/badge.svg)](https://github.com/WispAgents/ingrain/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/WispAgents/ingrain)](https://github.com/WispAgents/ingrain/releases/latest)
