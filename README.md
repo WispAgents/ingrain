@@ -88,7 +88,13 @@ npx skills add WispAgents/ingrain
 
 The plugin's hooks act only in repos set up with `ingrain init`, and step aside where the repo's
 own `.claude/settings.json` already runs ingrain (no double checks). Without the `ingrain` binary
-they do nothing. Agents without hooks get an ingrain section in AGENTS.md (`ingrain init --agents-md`) and are caught by pre-commit and CI.
+they do nothing.
+
+**Codex:** `ingrain init --codex` adds the same hooks to `.codex/hooks.json`. Run `/hooks` in Codex
+once to trust them. Codex hooks can refuse but not ask you, so what Claude Code would ask you to
+approve is refused there, and the agent tells you what it wanted to do.
+
+Agents without hooks (Cursor, Copilot, …) get an ingrain section in AGENTS.md (`ingrain init --agents-md`) and are caught by pre-commit and CI.
 
 ## Quick start
 
@@ -182,9 +188,11 @@ the project store when the repo has `decisions/` or `.corrections/`, else to the
   first-setup exception for personal stores.
 - `$INGRAIN_HOME` and `$XDG_CONFIG_HOME` must be absolute paths; relative ones are ignored.
 
-## What the agent sees (Claude Code)
+## What the agent sees (Claude Code, Codex)
 
-`ingrain init` adds one hook command per event to `.claude/settings.json` (`ingrain hook <event>`).
+`ingrain init` adds one hook command per event to `.claude/settings.json` (`ingrain hook <event>`),
+and `ingrain init --codex` to `.codex/hooks.json`, where `apply_patch` is checked like Edit and Write.
+Where the table says the person is asked, Codex refuses instead: its hooks can't ask.
 Each is a no-op for teammates who don't have ingrain installed, and all of them fail open.
 
 | Hook | What happens |
@@ -299,13 +307,13 @@ later corrected (at least 3, and half of all hits, per the mined corrections); `
 
 | | |
 |---|---|
-| `init [--local \| --global]` | Create `decisions/` and `.corrections/` (or a personal store), install hooks |
+| `init [--codex] [--agents-md] [--local \| --global]` | Create `decisions/` and `.corrections/` (or a personal store), install hooks |
 | `--local`, `--global` | Before any command: write to the local or global store instead of the project's |
 | `check [paths] [--staged \| --diff RANGE] [--format text\|json\|github]` | Rules and decisions on added lines |
 | `decisions add \| extract \| review \| accept \| reject \| supersede \| list \| show \| for \| stale` | The decision ledger |
 | `rules mine \| propose [--explain] [--min-corrections N] \| review \| accept \| reject \| list \| mode \| promote \| eval` | Learned rules |
 | `viewer [path] [--select ID] [--wait]` | Open the desktop viewer (`--global viewer`: your personal rules) |
-| `hook <session-start\|pre-tool-use\|post-tool-use\|stop>` | Claude Code hook entry point |
+| `hook <session-start\|pre-tool-use\|post-tool-use\|stop>` | Claude Code and Codex hook entry point |
 
 ## CI
 

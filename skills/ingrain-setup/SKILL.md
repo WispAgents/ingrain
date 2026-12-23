@@ -45,7 +45,9 @@ ingrain init --agents-md
 
 This creates `decisions/` and `.corrections/`, adds ingrain's hooks to `.claude/settings.json`
 (they do nothing for teammates who don't have ingrain), installs a git pre-commit hook, and adds an
-ingrain section to `AGENTS.md` for agents that don't run hooks (Codex, Cursor, Copilot…). Drop
+ingrain section to `AGENTS.md` for agents that don't run hooks (Cursor, Copilot…). If you are
+Codex or the team uses it, add `--codex` (it writes `.codex/hooks.json`; tell the user to run
+`/hooks` in Codex once to trust them). Drop
 `--agents-md` if the user doesn't want AGENTS.md touched.
 
 ### Just for the user: `--local` and `--global`

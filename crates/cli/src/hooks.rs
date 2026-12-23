@@ -1,4 +1,4 @@
-//! Installing ingrain into Claude Code settings and git hooks.
+//! Installing ingrain into Claude Code settings, Codex hooks and git hooks.
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -16,7 +16,12 @@ fn guarded_user(event: &str) -> String {
     format!("command -v ingrain >/dev/null 2>&1 && ingrain hook {event} --from-plugin || true")
 }
 
-/// Which Claude Code settings file to install into.
+/// For `.codex/hooks.json`, which has the same format as Claude Code's settings.
+fn guarded_codex(event: &str) -> String {
+    format!("command -v ingrain >/dev/null 2>&1 && ingrain hook {event} --codex || true")
+}
+
+/// Which settings file to install into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settings {
     /// `.claude/settings.json`: committed, shared with the team.
@@ -25,6 +30,8 @@ pub enum Settings {
     Local,
     /// `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`): every repository.
     User,
+    /// `.codex/hooks.json`: committed, shared with the team.
+    Codex,
 }
 
 /// Your Claude Code settings directory.
@@ -55,6 +62,8 @@ pub fn enables_plugin(settings: &Value) -> bool {
 /// The Claude Code hook events ingrain answers, with their tool matcher.
 /// Bash is included: shell commands can write files too.
 pub const TOOLS: &str = "Edit|Write|MultiEdit|NotebookEdit|Bash";
+
+const CODEX_TOOLS: &str = "apply_patch|Bash";
 
 const EVENTS: &[(&str, Option<&str>, &str)] = &[
     ("SessionStart", None, "session-start"),
@@ -121,6 +130,11 @@ pub fn install_claude(root: &Path) -> Result<Outcome> {
     )
 }
 
+/// Merge ingrain's hooks into `.codex/hooks.json`, keeping everything else.
+pub fn install_codex(root: &Path) -> Result<Outcome> {
+    install_claude_in(&root.join(".codex").join("hooks.json"), Settings::Codex)
+}
+
 /// Merge ingrain's hooks into the settings file at `path`, keeping everything else.
 pub fn install_claude_in(path: &Path, kind: Settings) -> Result<Outcome> {
     let path = path.to_path_buf();
@@ -149,8 +163,13 @@ pub fn install_claude_in(path: &Path, kind: Settings) -> Result<Outcome> {
         let command = match kind {
             Settings::User => guarded_user(name),
             Settings::Project | Settings::Local => guarded(name),
+            Settings::Codex => guarded_codex(name),
         };
-        changed |= add_hook(hooks, event, *matcher, &command)?;
+        let matcher = match kind {
+            Settings::Codex => matcher.map(|_| CODEX_TOOLS),
+            _ => *matcher,
+        };
+        changed |= add_hook(hooks, event, matcher, &command)?;
     }
     if !changed {
         return Ok(Outcome::AlreadyPresent);

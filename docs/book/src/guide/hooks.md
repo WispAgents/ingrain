@@ -1,6 +1,8 @@
-# What the agent sees (Claude Code)
+# What the agent sees (Claude Code, Codex)
 
-`ingrain init` adds one hook command per event to `.claude/settings.json` (`ingrain hook <event>`).
+`ingrain init` adds one hook command per event to `.claude/settings.json` (`ingrain hook <event>`),
+and `ingrain init --codex` to `.codex/hooks.json`, where `apply_patch` is checked like Edit and Write.
+Where the table says the person is asked, Codex refuses instead: its hooks can't ask.
 Each is a no-op for teammates who don't have ingrain installed, and all of them fail open.
 
 | Hook | What happens |

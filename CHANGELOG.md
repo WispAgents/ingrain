@@ -28,6 +28,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Codex: `ingrain init --codex` installs the same hooks in `.codex/hooks.json`. Every file in an
+  `apply_patch` is checked before it lands, reviewed files are protected, and decisions are shown.
 - `forbid_imports` also works in Java, Kotlin, C#, Ruby, PHP, Swift, Scala, C and C++, and with
   `forbid_patterns` in the `<script>` of Vue and Svelte components.
 - Jupyter notebooks: decision checks and learned rules run on the code cells, and an edit that
