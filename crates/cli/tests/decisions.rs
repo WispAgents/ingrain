@@ -1830,3 +1830,82 @@ fn notebook_edits_are_checked_before_they_land() {
     std::fs::write(&path, notebook("import os\nimport requests\nx = 1")).unwrap();
     ok(dir, &["check"]);
 }
+
+#[test]
+fn codex_patches_are_checked_like_edits() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook", "--codex"]);
+    let hooks = std::fs::read_to_string(dir.join(".codex/hooks.json")).unwrap();
+    assert!(hooks.contains("ingrain hook pre-tool-use --codex"));
+    ok(dir, &["add", "No axios", "--forbid-import", "axios"]);
+    ok(dir, &["add", "Use the client", "--scope", "src/billing/**"]);
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "set up ingrain"]);
+    let call = |event: &str, tool: &str, command: &str| {
+        let payload = json!({"session_id": "x", "turn_id": "t", "cwd": dir, "tool_name": tool,
+            "tool_use_id": "c1", "tool_input": {"command": command}});
+        let out = run(dir, &["hook", event, "--codex"], &payload.to_string());
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        (!text.is_empty()).then(|| serde_json::from_str::<Value>(&text).unwrap())
+    };
+    let patch = |body: &str| {
+        let text = format!("*** Begin Patch\n{body}\n*** End Patch");
+        call("pre-tool-use", "apply_patch", &text)
+    };
+    // The second file of a patch breaks a decision.
+    let bad = patch(
+        "*** Update File: src/billing/charge.ts\n@@\n-export const charge = () => 1;\n+export const charge = () => 2;\n*** Add File: src/new.ts\n+import a from 'axios';",
+    );
+    assert_eq!(decision_of(bad), "deny");
+    let fine = patch(
+        "*** Update File: src/billing/charge.ts\n@@\n-export const charge = () => 1;\n+export const charge = () => 2;",
+    );
+    assert!(fine.unwrap().to_string().contains("Use the client"));
+    // Reviewed files, however the patch touches them.
+    for body in [
+        "*** Delete File: decisions/D-0001.yml",
+        "*** Update File: decisions/D-0001.yml\n*** Move to: x.yml\n@@\n-a\n+b",
+        "*** Update File: src/ui.ts\n*** Move to: decisions/D-0001.yml\n@@\n-a\n+b",
+    ] {
+        assert_eq!(decision_of(patch(body)), "deny", "{body}");
+    }
+    // Codex would ignore `ask` and go ahead.
+    let ignore = patch(
+        "*** Add File: src/i.ts\n+// decisions-ignore D-0001: because\n+import a from 'axios';",
+    );
+    assert_eq!(decision_of(ignore), "deny");
+    let rm = call("pre-tool-use", "Bash", "rm -r decisions");
+    assert_eq!(decision_of(rm), "deny");
+    // After the edit, what is really on disk counts.
+    std::fs::write(dir.join("src/ui.ts"), "import a from 'axios';\n").unwrap();
+    let text = "*** Begin Patch\n*** Update File: src/ui.ts\n@@\n-q\n+w\n*** End Patch";
+    let after = call("post-tool-use", "apply_patch", text).expect("reported");
+    assert_eq!(after["decision"], "block");
+    let stop = call("stop", "", "").expect("sent back");
+    assert_eq!(stop["decision"], "block");
+    // Codex drops the whole answer when it has a field the event doesn't.
+    assert!(stop.get("hookSpecificOutput").is_none(), "{stop}");
+    assert!(!stop.to_string().contains("asked to approve"), "{stop}");
+}
+
+#[test]
+fn moving_a_manifest_adds_no_dependency() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook"]);
+    ok(dir, &["add", "No redis", "--forbid-dep", "redis"]);
+    let manifest = |name: &str| {
+        format!(
+            "{{\n  \"name\": \"{name}\",\n  \"private\": true,\n  \"license\": \"MIT\",\n  \"dependencies\": {{\n    \"redis\": \"1\"\n  }}\n}}\n"
+        )
+    };
+    std::fs::create_dir_all(dir.join("a")).unwrap();
+    std::fs::write(dir.join("a/package.json"), manifest("a")).unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-qm", "had it", "--no-verify"]);
+    git(dir, &["mv", "a", "b"]);
+    std::fs::write(dir.join("b/package.json"), manifest("b")).unwrap();
+    git(dir, &["add", "."]);
+    ok(dir, &["check", "--staged"]);
+}

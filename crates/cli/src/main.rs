@@ -9,6 +9,7 @@ mod cmd;
 mod hitlog;
 mod hooks;
 mod overrides;
+mod patch;
 mod repo;
 mod session;
 #[cfg(feature = "viewer")]
@@ -28,7 +29,8 @@ Setting up a repo (for coding agents):
   4. Show the user the proposals, then `ingrain decisions accept <P-ids>` for the ones they approve
      and `ingrain decisions reject <P-id> --reason ...` for the rest
   5. On GitHub, add .github/workflows/ingrain.yml using WispAgents/ingrain/action
-  6. Commit decisions/, .corrections/, .claude/settings.json and AGENTS.md on a branch
+  6. Commit decisions/, .corrections/, .claude/settings.json, .codex/hooks.json (from
+     `ingrain init --codex`) and AGENTS.md on a branch
 Until that first commit, ingrain's hooks let the agent accept and commit, when each runs as its
 own command (no `cd`, variables or other programs in it); after it, agents only propose
 (`ingrain decisions add --propose`, `ingrain decisions supersede`) and a person accepts.
@@ -74,12 +76,15 @@ enum Command {
     /// Open the desktop viewer: review proposals, read decisions and rules with their history
     /// (`--local` / `--global`: only that store).
     Viewer(cmd::viewer::Args),
-    /// Claude Code hook entry point (reads the hook JSON on stdin).
+    /// Claude Code and Codex hook entry point (reads the hook JSON on stdin).
     Hook {
         event: cmd::hook::Event,
         /// Set by the Claude Code plugin; does nothing when the repo's own settings run ingrain.
         #[arg(long)]
         from_plugin: bool,
+        /// Answer for Codex, whose hooks can refuse but not ask the person.
+        #[arg(long)]
+        codex: bool,
     },
 }
 
@@ -119,7 +124,11 @@ fn main() -> ExitCode {
         Command::Init(args) => cmd::init::run(&dir, args),
         Command::Check(args) => cmd::check::run(&dir, args),
         Command::Decisions { command } => cmd::decisions::run(&dir, command),
-        Command::Hook { event, from_plugin } => cmd::hook::run(&dir, event, from_plugin),
+        Command::Hook {
+            event,
+            from_plugin,
+            codex,
+        } => cmd::hook::run(&dir, event, from_plugin, codex),
         Command::Rules { command } => cmd::rules::run(&dir, command),
         Command::Viewer(args) => {
             let only = if cli.local {

@@ -31,4 +31,10 @@ Ask for **"use ingrain just for me"** to get `ingrain init --local` (nothing com
 
 The plugin's hooks act only in repos set up with `ingrain init` (or that see your global decisions), and step aside where the repo's
 own `.claude/settings.json` already runs ingrain (no double checks). Without the `ingrain` binary
-they do nothing. Agents without hooks get an ingrain section in AGENTS.md (`ingrain init --agents-md`) and are caught by pre-commit and CI.
+they do nothing.
+
+**Codex:** `ingrain init --codex` adds the same hooks to `.codex/hooks.json`. Run `/hooks` in Codex
+once to trust them. Codex hooks can refuse but not ask you, so what Claude Code would ask you to
+approve is refused there, and the agent tells you what it wanted to do.
+
+Agents without hooks (Cursor, Copilot, …) get an ingrain section in AGENTS.md (`ingrain init --agents-md`) and are caught by pre-commit and CI.

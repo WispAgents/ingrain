@@ -15,8 +15,12 @@ pub struct Args {
     /// Don't install the git pre-commit hook.
     #[arg(long)]
     no_git_hook: bool,
+    /// Also install Codex hooks (`.codex/hooks.json`). Codex runs them once you trust them there,
+    /// with `/hooks`.
+    #[arg(long)]
+    codex: bool,
     /// Also add an ingrain section to AGENTS.md, for agents that read it but run no hooks
-    /// (Codex, Cursor, Copilot…).
+    /// (Cursor, Copilot…).
     #[arg(long)]
     agents_md: bool,
 }
@@ -36,6 +40,9 @@ pub fn run(dir: &Path, args: Args) -> Outcome {
 fn personal(dir: &Path, store: Store, args: Args) -> Outcome {
     if args.agents_md {
         bail!("AGENTS.md is committed; `--agents-md` only works for the project store");
+    }
+    if args.codex {
+        bail!("`.codex/hooks.json` is committed; `--codex` only works for the project store");
     }
     let git = ingrain_core::Git::open(dir).ok();
     let base = match (store, &git) {
@@ -142,6 +149,13 @@ fn project(dir: &Path, args: Args) -> Outcome {
             hooks::install_claude(repo.git.root())?,
         );
     }
+    if args.codex {
+        report(
+            "Codex hooks (.codex/hooks.json)",
+            hooks::install_codex(repo.git.root())?,
+        );
+        println!("  in Codex, run `/hooks` to review and trust them; until then they don't run");
+    }
     if args.agents_md {
         let path = repo.git.root().join("AGENTS.md");
         if crate::agents_md::write(&path)? {
@@ -156,11 +170,17 @@ fn project(dir: &Path, args: Args) -> Outcome {
             hooks::install_pre_commit(&hooks::hooks_dir(&repo.git)?)?,
         );
     }
+    let commit = match (args.no_claude, args.codex) {
+        (false, false) => ", .corrections/ and .claude/settings.json",
+        (false, true) => ", .corrections/, .claude/settings.json and .codex/hooks.json",
+        (true, true) => ", .corrections/ and .codex/hooks.json",
+        (true, false) => " and .corrections/",
+    };
     println!(
         "
 next: `ingrain decisions extract --doc AGENTS.md` to propose decisions from your rule docs (or
       `ingrain decisions add \"...\"` to record one), then `ingrain decisions review`. Commit
-      decisions/, .corrections/ and .claude/settings.json. Later, `ingrain rules mine` then
+      decisions/{commit}. Later, `ingrain rules mine` then
       `ingrain rules propose` learn rules from your corrections.
 agents: see `ingrain --help`. Until the first commit with decisions, run `ingrain decisions accept`
       and the setup's `git add` / `git commit` as their own commands; the hooks let those through."

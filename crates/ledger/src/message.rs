@@ -33,9 +33,12 @@ pub fn scoped(path: &str, records: &[&Record], more: usize) -> String {
 
 /// Repo-wide decisions at session start.
 pub fn session(records: &[&Record], scoped_count: usize, more: usize) -> String {
-    let mut s = String::from(
-        "This repository keeps a decision ledger (`decisions/`). Repo-wide decisions:\n",
-    );
+    let mut s = String::from("This repository keeps a decision ledger (`decisions/`).");
+    s.push_str(if records.is_empty() {
+        "\n"
+    } else {
+        " Repo-wide decisions:\n"
+    });
     for r in records {
         s.push_str(&format!("- {}\n", r.line()));
     }
@@ -43,7 +46,7 @@ pub fn session(records: &[&Record], scoped_count: usize, more: usize) -> String 
         s.push_str(&format!("({more} more: run `ingrain decisions list`)\n"));
     }
     if scoped_count > 0 {
-        s.push_str(&format!("{scoped_count} more decisions apply to specific files; they're shown when you edit those files.\n"));
+        s.push_str(&format!("{scoped_count} {}decisions apply to specific files; they're shown when you edit those files.\n", if records.is_empty() { "" } else { "more " }));
     }
     if records.iter().any(|r| is_personal(&r.id)) {
         s.push_str(PERSONAL);
@@ -63,7 +66,7 @@ pub fn violations(found: &[&Violation], records: &[Record], blocking_edit: bool)
     let mut s = String::from(if blocking_edit {
         "This edit breaks accepted project decisions, so it wasn't applied:\n"
     } else {
-        "Your changes break accepted project decisions:\n"
+        "Your changes are in the files and break accepted project decisions:\n"
     });
     for v in found {
         let line = records

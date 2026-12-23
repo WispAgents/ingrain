@@ -18,7 +18,8 @@ Setting up a repo (for coding agents):
   4. Show the user the proposals, then `ingrain decisions accept <P-ids>` for the ones they approve
      and `ingrain decisions reject <P-id> --reason ...` for the rest
   5. On GitHub, add .github/workflows/ingrain.yml using WispAgents/ingrain/action
-  6. Commit decisions/, .corrections/, .claude/settings.json and AGENTS.md on a branch
+  6. Commit decisions/, .corrections/, .claude/settings.json, .codex/hooks.json (from
+     `ingrain init --codex`) and AGENTS.md on a branch
 Until that first commit, ingrain's hooks let the agent accept and commit, when each runs as its
 own command (no `cd`, variables or other programs in it); after it, agents only propose
 (`ingrain decisions add --propose`, `ingrain decisions supersede`) and a person accepts.
@@ -35,7 +36,7 @@ Guide: https://github.com/WispAgents/ingrain/blob/main/skills/ingrain-setup/SKIL
 * `decisions` — The decision ledger: record, extract, review, supersede and list decisions
 * `rules` — Learned lint rules: mine corrections, propose, review, promote and evaluate rules
 * `viewer` — Open the desktop viewer: review proposals, read decisions and rules with their history (`--local` / `--global`: only that store)
-* `hook` — Claude Code hook entry point (reads the hook JSON on stdin)
+* `hook` — Claude Code and Codex hook entry point (reads the hook JSON on stdin)
 
 **Options:**
 
@@ -55,7 +56,8 @@ Create .corrections/ and decisions/, and install the Claude Code and git hooks (
 
 * `--no-claude` — Don't touch the Claude Code settings
 * `--no-git-hook` — Don't install the git pre-commit hook
-* `--agents-md` — Also add an ingrain section to AGENTS.md, for agents that read it but run no hooks (Codex, Cursor, Copilot…)
+* `--codex` — Also install Codex hooks (`.codex/hooks.json`). Codex runs them once you trust them there, with `/hooks`
+* `--agents-md` — Also add an ingrain section to AGENTS.md, for agents that read it but run no hooks (Cursor, Copilot…)
 
 
 
@@ -434,7 +436,7 @@ Open the desktop viewer: review proposals, read decisions and rules with their h
 
 ## `ingrain hook`
 
-Claude Code hook entry point (reads the hook JSON on stdin)
+Claude Code and Codex hook entry point (reads the hook JSON on stdin)
 
 **Usage:** `ingrain hook [OPTIONS] <EVENT>`
 
@@ -448,6 +450,7 @@ Claude Code hook entry point (reads the hook JSON on stdin)
 **Options:**
 
 * `--from-plugin` — Set by the Claude Code plugin; does nothing when the repo's own settings run ingrain
+* `--codex` — Answer for Codex, whose hooks can refuse but not ask the person
 
 
 
