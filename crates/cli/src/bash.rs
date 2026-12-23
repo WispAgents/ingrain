@@ -110,7 +110,7 @@ fn names_personal_store(w: &str) -> bool {
 const READ_ONLY: &[&str] = &[
     "cat", "less", "more", "head", "tail", "grep", "egrep", "rg", "ag", "ls", "wc", "file", "stat",
     "diff", "echo", "printf", "bat", "jq", "cut", "true", "test", "[", "cd", "pushd", "popd",
-    "pwd", "awk", "find", "sed",
+    "pwd", "awk", "find", "sed", "sort", "tr", "basename", "dirname", "realpath", "sleep", "date",
 ];
 
 /// Options that make a "read-only" program write files.
@@ -118,6 +118,7 @@ fn writes_with(program: &str, words: &[String]) -> bool {
     let short_has = |w: &str, c: char| w.starts_with('-') && !w.starts_with("--") && w.contains(c);
     words.iter().skip(1).any(|w| match program {
         "sed" => short_has(w, 'i') || w.starts_with("--in-place"),
+        "sort" => short_has(w, 'o') || w.starts_with("--o"),
         "awk" => w == "inplace" || w.contains("inplace"),
         "find" => {
             w.starts_with("-exec")
@@ -203,6 +204,7 @@ pub fn needs_approval(command: &str) -> Option<String> {
         // A segment can be only a redirect (`> decisions/D-0001.yml`).
         let program = seg.words.first().map_or("", |w| base_name(w));
         let mut skip = commit_message_values(&seg.words);
+        skip.extend(non_path_words(&seg.words));
         // `ingrain decisions …` names the subcommand, not the `decisions/` folder.
         if program == "ingrain" {
             skip.push(1 + global_options(&seg.words[1..]));
@@ -677,6 +679,32 @@ fn commit_message_values(words: &[String]) -> Vec<usize> {
         }
     }
     out
+}
+
+/// Indexes of words that can't be paths: the names `cargo test` takes (a test filter, `--test
+/// NAME`), and the texts of `gh pr create` and the like.
+fn non_path_words(words: &[String]) -> Vec<usize> {
+    let program = words.first().map_or("", |w| base_name(w));
+    let after = |i: usize, flags: &[&str]| i > 0 && flags.contains(&words[i - 1].as_str());
+    let is_name = |i: usize, w: &str| match program {
+        "cargo" => {
+            const PATHS: &[&str] = &["--target-dir", "--manifest-path", "--artifact-dir", "-C"];
+            matches!(
+                words.get(1).map(String::as_str),
+                Some("test" | "t" | "bench" | "nextest")
+            ) && !w.contains(['/', '\\', '='])
+                && !after(i, PATHS)
+        }
+        "gh" => {
+            after(i, &["--title", "--body", "-t", "-b"])
+                || w.starts_with("--title=")
+                || w.starts_with("--body=")
+        }
+        _ => false,
+    };
+    (1..words.len())
+        .filter(|&i| is_name(i, &words[i]))
+        .collect()
 }
 
 /// How many words of ingrain's global options (`--repo DIR`) come before the subcommand.
@@ -1338,6 +1366,11 @@ mod tests {
             "rm -rf ./.git",
             "git reflog expire --expire=now --all",
             "git update-ref -d refs/remotes/origin/main",
+            "cargo test --target-dir decisions",
+            "cargo test --test decisions && rm -r decisions",
+            "gh api x --jq .y > decisions/D-0001.yml",
+            "gh run download 1 --dir decisions/",
+            "sort x -o decisions/D-0001.yml",
         ] {
             assert!(needs_approval(cmd).is_some(), "{cmd}");
         }
@@ -1402,6 +1435,11 @@ mod tests {
             "git push . HEAD:main",
             "echo '*.log' >> .git/info/exclude",
             "git reflog -5",
+            // Names and texts, not paths.
+            "cargo test -p app --test decisions -- one_test",
+            "cargo test decisions 2>&1 | grep FAILED",
+            "gh pr create --title 'explain decisions/' --body 'see decisions/D-0001.yml'",
+            "ls decisions | sort | tr a b",
         ] {
             assert!(needs_approval(cmd).is_none(), "{cmd}");
         }
