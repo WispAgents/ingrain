@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The GitHub Action retries its download, so a passing error of GitHub's servers doesn't fail the check.
+
 ## [0.5.0] - 2026-12-23
 
 ### Fixed
