@@ -114,10 +114,7 @@ impl<'a> Checker<'a> {
                     .iter()
                     .find(|f| manifest::same(&target.path, dep, f))
                 {
-                    let line = lines
-                        .iter()
-                        .position(|l| l.to_lowercase().contains(dep))
-                        .map_or(1, |i| i as u32 + 1);
+                    let line = manifest::line_of(&target.path, &target.content, dep).unwrap_or(1);
                     out.push(violation(
                         r,
                         target,
@@ -175,6 +172,8 @@ impl<'a> Checker<'a> {
                 .cmp(&b.path)
                 .then(a.line.cmp(&b.line))
                 .then(a.decision.cmp(&b.decision))
+                // One of several on a line is reported: not one that is overridden.
+                .then(a.overridden.is_some().cmp(&b.overridden.is_some()))
         });
         out.dedup_by(|a, b| a.decision == b.decision && a.path == b.path && a.line == b.line);
         out
@@ -467,6 +466,21 @@ mod tests {
         );
         let py = "[project]\ndependencies = [\"redis>=5\"]\n";
         assert_eq!(checker.check(&target("pyproject.toml", py, None)).len(), 1);
+    }
+
+    #[test]
+    fn a_dependency_can_be_overridden_where_it_is_declared() {
+        let records = vec![rec(
+            Checks {
+                forbid_deps: vec!["redis".into()],
+                ..Default::default()
+            },
+            &[],
+        )];
+        let toml = "[package]\nname = \"redis-app\"\n[dependencies]\n# decisions-ignore D-0007: cache\nredis = \"1\"\n";
+        let found = Checker::new(&records).check(&target("Cargo.toml", toml, None));
+        assert_eq!(found[0].line, 5);
+        assert_eq!(found[0].overridden.as_deref(), Some("cache"));
     }
 
     #[test]
