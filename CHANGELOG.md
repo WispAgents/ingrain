@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Subagents are shown the decisions for a file they edit. They share the main agent's session id,
+  so a decision the main agent had seen was never shown to them.
+- Hooks of parallel tool calls no longer overwrite each other's state, which could leave what a
+  shell command changed unchecked. Commands running longer than an hour are checked too.
+- Hook state of sessions unused for 30 days is deleted.
+
 ## [0.4.0] - 2026-11-17
 
 ### Added

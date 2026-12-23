@@ -3,7 +3,7 @@
 //!
 //! - session-start: repo-wide decisions go into the session.
 //! - pre-tool-use: the edit is simulated; an added line that breaks a decision's check is denied.
-//!   Otherwise the decisions scoped to the file are shown, once per session.
+//!   Otherwise the decisions scoped to the file are shown, once per agent.
 //! - post-tool-use: learned rules run on the edited file; block-mode hits send the agent back.
 //! - stop: rules and decisions are re-checked on the files this session edited.
 
@@ -139,6 +139,7 @@ pub fn handle(dir: &Path, event: Event, payload: &Value) -> Result<Option<Value>
         Event::SessionStart => {
             // Remember a ledger committed outside agent sessions before an agent can hide it.
             ledger_committed(&repo.git);
+            crate::session::clean_up(&sessions);
             session_start(&decisions, &mut session, payload)
         }
         Event::PreToolUse if tool == "Bash" => {
@@ -180,10 +181,11 @@ pub fn handle(dir: &Path, event: Event, payload: &Value) -> Result<Option<Value>
     };
     // Hooks for parallel tool calls can overlap: keep what others recorded meanwhile. The answer
     // is already decided; failing to save state must not drop it.
-    let consumed = matches!(event, Event::PostToolUse)
-        .then_some(tool_use_id.as_deref())
-        .flatten();
-    session.merge(Session::load(&sessions, session_id), consumed);
+    let forgot = (matches!(event, Event::SessionStart) && context_was_dropped(payload))
+        .then_some(payload["agent_id"].as_str());
+    let _lock = crate::session::lock(&sessions);
+    let on_disk = Session::load(&sessions, session_id);
+    session.merge(on_disk, tool_use_id.as_deref(), forgot);
     if let Err(e) = session.save(&sessions, session_id) {
         eprintln!("ingrain: couldn't save hook state: {e:#}");
     }
@@ -597,10 +599,15 @@ fn edited_path(git: &ingrain_core::Git, payload: &Value) -> Option<String> {
     git.relative_in_repo(edited_file(payload)?)
 }
 
+/// After /compact or /clear the model no longer has what it was shown.
+fn context_was_dropped(payload: &Value) -> bool {
+    matches!(payload["source"].as_str(), Some("compact" | "clear"))
+}
+
 fn session_start(decisions: &[Record], session: &mut Session, payload: &Value) -> Option<Value> {
-    // After /compact or /clear the model no longer has what it was shown.
-    if matches!(payload["source"].as_str(), Some("compact" | "clear")) {
-        session.shown.clear();
+    let seen = session.shown_mut(payload["agent_id"].as_str());
+    if context_was_dropped(payload) {
+        seen.clear();
     }
     if decisions.is_empty() {
         return None;
@@ -611,7 +618,7 @@ fn session_start(decisions: &[Record], session: &mut Session, payload: &Value) -
         .collect();
     let scoped = decisions.len() - wide.len();
     let shown: Vec<&Record> = wide.iter().take(SHOW_MAX).copied().collect();
-    session.shown.extend(shown.iter().map(|r| r.id.clone()));
+    seen.extend(shown.iter().map(|r| r.id.clone()));
     Some(context(
         "SessionStart",
         message::session(&shown, scoped, wide.len() - shown.len()),
@@ -665,17 +672,18 @@ fn pre_tool_use(
     }
 
     // Otherwise, show the decisions for this file that the agent hasn't seen yet.
+    let seen = session.shown_mut(payload["agent_id"].as_str());
     let content = after.as_deref().or(current.as_deref());
     let new: Vec<&Record> = scope::applicable(decisions, &rel, content)
         .into_iter()
         .map(|(r, _)| r)
-        .filter(|r| !session.shown.contains(&r.id))
+        .filter(|r| !seen.contains(&r.id))
         .collect();
     if new.is_empty() {
         return None;
     }
     let shown: Vec<&Record> = new.iter().take(SHOW_MAX).copied().collect();
-    session.shown.extend(shown.iter().map(|r| r.id.clone()));
+    seen.extend(shown.iter().map(|r| r.id.clone()));
     Some(context(
         "PreToolUse",
         message::scoped(&rel, &shown, new.len() - shown.len()),
