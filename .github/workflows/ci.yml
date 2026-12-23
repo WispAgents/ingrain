@@ -57,7 +57,7 @@ jobs:
         with:
           toolchain: "1.90"
       - uses: Swatinem/rust-cache@v2
-      # The CLI keeps the MSRV (D-0033); the viewer feature needs Rust 1.99 (Rune) and is checked
+      # The CLI alone keeps the MSRV; the viewer feature needs Rust 1.99 (Rune) and is checked
       # by the other jobs on stable.
       - run: cargo check --workspace --all-targets --locked --no-default-features
   deny:
