@@ -91,12 +91,13 @@ struct Cell<'a> {
 }
 
 fn notebook(source: &str) -> Option<Code> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let nb: Notebook<'_> = serde_json::from_str(source).ok()?;
     let language = nb.metadata["kernelspec"]["language"]
         .as_str()
         .or_else(|| nb.metadata["language_info"]["name"].as_str())
         .unwrap_or("python");
-    let lang = lang::parse(&language.to_lowercase())?;
+    let lang = lang::parse(&language.to_lowercase().replace("c#", "csharp"))?;
     // The pieces borrow from `source`, so where they start tells their line.
     let line_starts: Vec<usize> = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(i, _)| i + 1))
@@ -206,6 +207,11 @@ mod tests {
         assert_eq!(code.text, "\n\n\n\nlet a = 1\n\n");
         assert_eq!(code.file_line(5), 5);
         assert!(code.added_lines(None, |_| true).is_none());
+        assert_eq!(code.lang, Lang::JavaScript);
+        let vue = "<!-- <script> -->\n<!--\n<script>import a</script>\n-->\n<script lang=\"tsx\">\nlet b\n</script>\n";
+        let code = of("A.vue", vue).unwrap();
+        assert_eq!((code.lang, code.text.trim()), (Lang::Tsx, "let b"));
+        assert_eq!(code.text.lines().nth(5), Some("let b"));
         assert_eq!(of("a.py", "x = 1").unwrap().text, "x = 1");
         assert!(of("a.txt", "x").is_none() && of("n.ipynb", "{").is_none());
         assert!(has_code("n.ipynb") && has_code("A.svelte") && !has_code("a.txt"));

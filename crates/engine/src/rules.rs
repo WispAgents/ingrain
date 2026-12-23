@@ -88,9 +88,11 @@ impl CompiledRule {
 
     /// Whether the rule's language and `files` / `ignores` globs cover this path.
     pub fn applies_to(&self, path: &str) -> bool {
-        let Some(file_lang) = lang::detect(path) else {
-            return false;
-        };
+        lang::detect(path).is_some_and(|lang| self.applies_to_code(lang, path))
+    }
+
+    /// The same for code in `lang` inside the file (a notebook, a component's script).
+    pub fn applies_to_code(&self, file_lang: Lang, path: &str) -> bool {
         if !self.variants.iter().any(|(l, _)| *l == file_lang) {
             return false;
         }

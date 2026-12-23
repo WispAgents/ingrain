@@ -380,6 +380,17 @@ impl Repo {
         std::fs::read_to_string(self.git.root().join(rel)).ok()
     }
 
+    /// The file at `rev`, the start of `base`, under its old name if it was moved since.
+    pub fn before(&self, base: &ingrain_core::DiffBase, rev: &str, path: &str) -> Option<String> {
+        self.git.show(rev, path).or_else(|| {
+            let files = self.git.diff(base, None).ok()?;
+            let moved = files
+                .into_iter()
+                .find(|f| f.new_path.as_deref() == Some(path))?;
+            self.git.show(rev, &moved.old_path?)
+        })
+    }
+
     /// Files with added lines as decision-check targets. Unlike learned rules, decisions also
     /// check files ast-grep can't parse (Cargo.toml, go.mod, requirements.txt), and
     /// `config.ignore` doesn't apply to them. Manifests also get their content before the change,
@@ -416,10 +427,12 @@ impl Repo {
                 Content::Revision(rev) => self.git.show(rev, &path),
             };
             let Some(content) = content else { continue };
-            let before = if ingrain_ledger::manifest::is_manifest(&path) {
+            let before = if ingrain_ledger::manifest::is_manifest(&path)
+                || ingrain_engine::code::is_notebook(&path)
+            {
                 before_rev
                     .as_deref()
-                    .and_then(|rev| self.git.show(rev, &path))
+                    .and_then(|rev| self.before(base, rev, &path))
             } else {
                 None
             };
