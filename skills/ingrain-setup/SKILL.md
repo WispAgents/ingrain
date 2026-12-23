@@ -78,7 +78,7 @@ vague. Then:
   file in `decisions/pending/` and add a `checks:` block:
   ```yaml
   checks:
-    forbid_deps: [axios]            # package.json, pyproject.toml, requirements*.txt, Cargo.toml, go.mod
+    forbid_deps: [axios]            # package.json, pyproject.toml, requirements*.txt/.in, Pipfile, Cargo.toml, go.mod, Gemfile, composer.json
     forbid_imports: [node-fetch]
     forbid_patterns:
     - language: TypeScript

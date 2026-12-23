@@ -19,11 +19,16 @@ All notable changes to this project are documented here. The format follows
   `import os, requests`, a `use` with a trailing comment, `use tokio::{fs, io}`, several imports on
   one line, one import over several lines, and Rust paths used without `use` (`reqwest::get(…)`).
   Commented-out imports and imports in docstrings no longer count.
+- A forbidden dependency is reported on the line that declares it. It was the first line with the
+  name in it, so a `decisions-ignore` next to the dependency could have no effect.
+- `forbid_deps` sees `[workspace.dependencies]`, renamed crates (`package = "…"`), `npm:` aliases,
+  Go `replace`, `build-system.requires`, and the uv, PDM and Hatch development dependencies.
 
 ### Added
 
 - `forbid_imports` also works in Java, Kotlin, C#, Ruby, PHP, Swift, Scala, C and C++, and with
   `forbid_patterns` in the `<script>` of Vue and Svelte components.
+- `forbid_deps` also reads `requirements*.in`, `Pipfile`, `Gemfile` and `composer.json`.
 
 ## [0.4.0] - 2026-11-17
 

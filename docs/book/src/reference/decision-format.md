@@ -14,7 +14,7 @@ category: convention      # convention | constraint | api_change | architecture 
 status: accepted          # accepted | superseded (proposals live in decisions/pending/)
 checks:                   # optional; without checks a decision is shown, not enforced
   forbid_imports: [axios] # JS/TS, Vue, Svelte, Python, Go, Rust, Java, Kotlin, C#, Ruby, PHP, Swift, Scala, C/C++
-  forbid_deps: [redis]    # package.json, pyproject.toml, requirements*.txt, Cargo.toml, go.mod
+  forbid_deps: [redis]    # package.json, pyproject.toml, requirements*.txt/.in, Pipfile, Cargo.toml, go.mod, Gemfile, composer.json
   forbid_patterns:
   - language: TypeScript
     pattern: fetch($$$A)  # ast-grep pattern
