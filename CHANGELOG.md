@@ -13,6 +13,8 @@ All notable changes to this project are documented here. The format follows
 - Hooks of parallel tool calls no longer overwrite each other's state, which could leave what a
   shell command changed unchecked. Commands running longer than an hour are checked too.
 - Hook state of sessions unused for 30 days is deleted.
+- Commands that only name `decisions` no longer ask first: `cargo test --test decisions`, the title
+  and body of `gh pr create`, and a read piped through `sort` or `tr`.
 
 ## [0.4.0] - 2026-11-17
 
