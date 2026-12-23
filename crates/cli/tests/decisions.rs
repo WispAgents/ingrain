@@ -1744,3 +1744,58 @@ fn restoring_an_older_decision_is_reported() {
     let after = hook(dir, "post-tool-use", payload).expect("reported");
     assert_eq!(after["decision"], "block");
 }
+
+#[test]
+fn each_subagent_is_shown_a_decision_once() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook"]);
+    ok(dir, &["add", "Use the client", "--scope", "src/billing/**"]);
+    let shown = |agent: Option<&str>| {
+        let mut payload = json!({"session_id": "s", "cwd": dir, "tool_name": "Edit", "tool_input": {
+            "file_path": dir.join("src/billing/charge.ts"), "old_string": "1", "new_string": "2"}});
+        if let Some(id) = agent {
+            payload["agent_id"] = json!(id);
+        }
+        hook(dir, "pre-tool-use", payload).is_some_and(|v| v.to_string().contains("D-0001"))
+    };
+    assert!(shown(None));
+    assert!(!shown(None));
+    assert!(
+        shown(Some("sub-1")),
+        "a subagent has none of the main agent's context"
+    );
+    assert!(!shown(Some("sub-1")));
+    assert!(shown(Some("sub-2")));
+    // Compacting the main conversation doesn't touch what the subagents have.
+    let compact = json!({"session_id": "s", "cwd": dir, "source": "compact"});
+    hook(dir, "session-start", compact);
+    assert!(shown(None));
+    assert!(!shown(Some("sub-1")));
+}
+
+#[test]
+fn parallel_hooks_keep_each_others_state() {
+    let tmp = repo();
+    let dir = tmp.path();
+    ok(dir, &["init", "--no-claude", "--no-git-hook"]);
+    for round in 0..4 {
+        let session = format!("p{round}");
+        let snapshots_after = |event: &'static str| {
+            std::thread::scope(|scope| {
+                for i in 0..8 {
+                    let payload = json!({"session_id": session, "cwd": dir, "tool_name": "Bash",
+                        "tool_use_id": format!("b{i}"), "tool_input": {"command": "ls"}});
+                    scope.spawn(move || hook(dir, event, payload));
+                }
+            });
+            let file = dir.join(format!(".git/ingrain/sessions/{session}.json"));
+            let state: Value =
+                serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+            state["bash"].as_object().unwrap().len()
+        };
+        assert_eq!(snapshots_after("pre-tool-use"), 8);
+        // One used up isn't put back by a hook that loaded it before.
+        assert_eq!(snapshots_after("post-tool-use"), 0);
+    }
+}
